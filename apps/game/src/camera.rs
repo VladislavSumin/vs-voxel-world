@@ -1,3 +1,4 @@
+use crate::window::primary_window_focused;
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, MouseButtonInput},
     prelude::{
@@ -96,10 +97,6 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-pub(super) fn primary_window_focused(window: Single<&Window, With<PrimaryWindow>>) -> bool {
-    window.focused
-}
-
 fn update_cursor_capture(
     primary: Single<(Entity, &Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut clicks: MessageReader<MouseButtonInput>,
@@ -186,6 +183,7 @@ mod tests {
         CursorOptions, KeyCode, MouseButton, MouseButtonInput, Projection, Transform, Vec3,
         spawn_camera,
     };
+    use crate::window::window_plugin;
     use bevy::{
         asset::{AssetEvent, Assets},
         input::{
@@ -207,7 +205,7 @@ mod tests {
     fn camera_frames_first_block_before_and_after_resize() {
         let mut app = App::new();
         // Запускаем штатный расчёт проекции Bevy без системного окна и видеокарты.
-        app.add_plugins((crate::window_plugin(), TransformPlugin))
+        app.add_plugins((window_plugin(), TransformPlugin))
             .init_resource::<Assets<Image>>()
             .add_message::<AssetEvent<Image>>()
             .init_resource::<ManualTextureViews>()
@@ -270,7 +268,7 @@ mod tests {
     fn camera_app(fps: u32) -> (App, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((
-            crate::window_plugin(),
+            window_plugin(),
             TimePlugin,
             InputPlugin,
             CameraControlPlugin,

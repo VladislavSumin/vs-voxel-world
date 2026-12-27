@@ -1,4 +1,7 @@
-use crate::camera::{CameraControlSystems, ControlledCamera, primary_window_focused};
+use crate::{
+    camera::{CameraControlSystems, ControlledCamera},
+    window::primary_window_focused,
+};
 use bevy::{
     diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
     prelude::{
@@ -133,7 +136,7 @@ mod tests {
         App, ButtonInput, ControlledCamera, DebugOverlay, DebugOverlayPlugin, DebugOverlayText,
         Entity, KeyCode, Node, Text, Time, Transform, UiTargetCamera, Vec3, Visibility, With, px,
     };
-    use crate::camera::CameraControlPlugin;
+    use crate::{camera::CameraControlPlugin, window::window_plugin};
     use bevy::{
         diagnostic::{DiagnosticsStore, FrameCountPlugin, FrameTimeDiagnosticsPlugin},
         input::{
@@ -151,7 +154,7 @@ mod tests {
         let mut app = App::new();
         // Проверяем системы и содержимое текста без создания системного окна и рендерера.
         app.add_plugins((
-            crate::window_plugin(),
+            window_plugin(),
             FrameCountPlugin,
             TimePlugin,
             InputPlugin,
