@@ -35,27 +35,30 @@
 | Каменная плита высотой 50 см | `Some(block)` с заполненной нижней половиной | 32 |
 | Полный каменный куб | `Some(BlockState::full(stone))` | 64 |
 
-Будущий [интерфейс чанка](chunks.md#чтение-и-изменение-ячеек) использует `Option<BlockState>` для чтения и записи. В памяти полный куб и плита из камня получат одинаковый ID в основном массиве. Для плиты чанк сохранит маску отдельно. При чтении куба чанк восстановит `VoxelMask::FULL` вызовом `BlockState::full(stone)`.
+Методы [`Chunk::get` и `Chunk::set`](chunks.md#чтение-и-изменение-ячеек) используют `Option<BlockState>` для чтения и записи. У полного куба и плиты из камня одинаковый ID в основном массиве. Для плиты чанк хранит маску отдельно. При чтении куба чанк восстанавливает `VoxelMask::FULL` вызовом `BlockState::full(stone)`.
 
 ### Удаление последнего вокселя
 
-Поля `BlockState` закрыты. Чтобы изменить форму, берём копию маски, меняем её и заново вызываем `BlockState::new`. Результат конструктора можно сразу использовать как новое содержимое ячейки.
+Поля `BlockState` закрыты. Чтобы изменить форму, читаем блок из чанка, берём копию маски, меняем её и заново вызываем `BlockState::new`. Результат конструктора можно сразу передать в `Chunk::set`.
 
 ```rust
-use vs_world::{BlockRegistry, BlockState, BlockType, LocalVoxelPos, VoxelMask};
+use vs_world::{BlockRegistry, BlockState, BlockType, Chunk, LocalBlockPos, LocalVoxelPos, VoxelMask};
 
 let registry = BlockRegistry::new(vec![BlockType { key: "vs:stone" }]).unwrap();
 let stone = registry.id("vs:stone").unwrap();
-let pos = LocalVoxelPos::new(3, 3, 1).unwrap();
+let mut chunk = Chunk::new();
+let cell = LocalBlockPos::new(1, 2, 3).unwrap();
+let voxel = LocalVoxelPos::new(3, 3, 1).unwrap();
 
 let mut mask = VoxelMask::EMPTY;
-mask.set_filled(pos, true);
-let block = BlockState::new(stone, mask).unwrap();
+mask.set_filled(voxel, true);
+chunk.set(cell, BlockState::new(stone, mask));
 
+let block = chunk.get(cell).unwrap();
 let mut edited = block.mask();
-edited.set_filled(pos, false);
-let cell: Option<BlockState> = BlockState::new(block.block_type(), edited);
-assert_eq!(cell, None);
+edited.set_filled(voxel, false);
+chunk.set(cell, BlockState::new(block.block_type(), edited));
+assert_eq!(chunk.get(cell), None);
 ```
 
 Если бы в маске остался хотя бы один занятый воксель, конструктор вернул бы `Some` с тем же ID и обновлённой формой.

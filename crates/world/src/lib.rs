@@ -5,5 +5,5 @@ mod chunk;
 mod voxel;
 
 pub use block::{BlockRegistry, BlockRegistryError, BlockState, BlockType, BlockTypeId};
-pub use chunk::{CHUNK_EDGE, LocalBlockPos};
+pub use chunk::{CHUNK_EDGE, Chunk, LocalBlockPos};
 pub use voxel::{LocalVoxelPos, VoxelMask};
