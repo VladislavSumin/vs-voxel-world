@@ -2,8 +2,10 @@
 
 mod block;
 mod chunk;
+mod position;
 mod voxel;
 
 pub use block::{BlockRegistry, BlockRegistryError, BlockState, BlockType, BlockTypeId};
 pub use chunk::{CHUNK_EDGE, Chunk, LocalBlockPos};
+pub use position::{BlockPos, ChunkPos};
 pub use voxel::{LocalVoxelPos, VoxelMask};
