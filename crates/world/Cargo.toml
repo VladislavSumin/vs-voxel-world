@@ -3,5 +3,8 @@ name = "vs-world"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+foldhash.workspace = true
+
 [lints]
 workspace = true
