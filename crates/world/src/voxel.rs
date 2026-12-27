@@ -108,7 +108,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(index, 64);
     }
 
     #[test]

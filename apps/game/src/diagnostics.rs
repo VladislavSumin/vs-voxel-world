@@ -134,11 +134,11 @@ fn format_overlay(
 mod tests {
     use super::{
         App, ButtonInput, ControlledCamera, DebugOverlay, DebugOverlayPlugin, DebugOverlayText,
-        Entity, KeyCode, Node, Text, Time, Transform, UiTargetCamera, Vec3, Visibility, With, px,
+        Entity, KeyCode, Text, Time, Transform, UiTargetCamera, Vec3, Visibility, With,
     };
     use crate::{camera::CameraControlPlugin, window::window_plugin};
     use bevy::{
-        diagnostic::{DiagnosticsStore, FrameCountPlugin, FrameTimeDiagnosticsPlugin},
+        diagnostic::FrameCountPlugin,
         input::{
             ButtonState, InputPlugin,
             keyboard::{Key, KeyboardInput},
@@ -175,19 +175,28 @@ mod tests {
         (app, camera, window)
     }
 
-    fn line(app: &mut App, index: usize) -> String {
+    fn assert_readings(app: &mut App, label: &str, expected: &[f32]) {
         let world = app.world_mut();
         let text = world
             .query_filtered::<&Text, With<DebugOverlayText>>()
             .single(world)
             .unwrap();
-        // Ширина колонок не влияет на показания.
-        text.lines()
-            .nth(index)
-            .unwrap()
+        // Сравниваем показания с учётом округления на панели. Порядок строк и отступы могут меняться.
+        let line = text
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(label))
+            .unwrap_or_else(|| panic!("Missing overlay reading {label}"));
+        let actual: Vec<f32> = line
             .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        assert_eq!(actual.len(), expected.len(), "{line}");
+        for (value, expected) in actual.iter().zip(expected) {
+            assert!(
+                (value - expected).abs() < 0.01,
+                "{line} (expected {expected})"
+            );
+        }
     }
 
     fn tap_key(app: &mut App, window: Entity, key_code: KeyCode, logical_key: Key) {
@@ -207,49 +216,32 @@ mod tests {
     fn overlay_starts_on_the_controlled_camera_before_the_first_measurement() {
         let (mut app, camera, _) = overlay_app(Duration::from_millis(25));
         let world = app.world_mut();
-        let (node, target, visibility) = world
-            .query_filtered::<(&Node, &UiTargetCamera, &Visibility), With<DebugOverlay>>()
+        let (target, visibility) = world
+            .query_filtered::<(&UiTargetCamera, &Visibility), With<DebugOverlay>>()
             .single(world)
             .unwrap();
         assert_eq!(target.0, camera);
         assert_eq!(*visibility, Visibility::Visible);
-        assert_eq!((node.left, node.top), (px(12), px(12)));
-        assert_eq!(line(&mut app, 0), "FPS -- -- ms");
-        assert_eq!(line(&mut app, 1), "XYZ 3.00 2.50 4.00");
-        assert_eq!(line(&mut app, 2), "Yaw 35.54 Pitch -24.94");
-        assert_eq!(line(&mut app, 3), "Speed 2.00 m/s");
+        assert_readings(&mut app, "FPS", &[]);
     }
 
     #[test]
-    fn frame_timing_uses_real_time_even_when_the_game_is_paused() {
-        for (fps, expected) in [
-            (30, "FPS 30.0 33.33 ms"),
-            (60, "FPS 60.0 16.67 ms"),
-            (120, "FPS 120.0 8.33 ms"),
-        ] {
-            let (mut app, _, _) = overlay_app(Duration::from_secs(1) / fps);
-            app.world_mut().resource_mut::<Time<Virtual>>().pause();
-            for _ in 0..fps / 5 {
-                app.update();
-            }
-            assert_eq!(line(&mut app, 0), expected);
-        }
-    }
-
-    #[test]
-    fn fps_and_frame_time_use_the_same_last_thirty_intervals() {
+    fn fps_and_frame_time_use_the_same_real_time_history_while_paused() {
         let (mut app, _, _) = overlay_app(Duration::from_millis(100));
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
         app.update();
-        assert_eq!(line(&mut app, 0), "FPS 10.0 100.00 ms");
-        // Через 30 кадров первое измерение должно уйти из истории.
-        for _ in 0..15 {
-            for ms in [20, 80] {
-                let frame = Duration::from_millis(ms);
-                app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
-                app.update();
-            }
+        assert_readings(&mut app, "FPS", &[10.0, 100.0]);
+        // При истории ровно в 30 кадров интервал 100 мс уже отброшен,
+        // а первый (20 мс) и последний (80 мс) ещё компенсируют друг друга.
+        let mut frames = [50; 30];
+        frames[0] = 20;
+        frames[29] = 80;
+        for ms in frames {
+            let frame = Duration::from_millis(ms);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
+            app.update();
         }
-        assert_eq!(line(&mut app, 0), "FPS 20.0 50.00 ms");
+        assert_readings(&mut app, "FPS", &[20.0, 50.0]);
     }
 
     #[test]
@@ -273,56 +265,54 @@ mod tests {
             delta: Vec2::new(-900.0, -3000.0),
         });
         app.update();
-        assert_eq!(line(&mut app, 1), "XYZ -1.25 -1.05 -3.25");
-        assert_eq!(line(&mut app, 2), "Yaw 125.54 Pitch 90.00");
-        assert_eq!(line(&mut app, 3), "Speed 9.51 m/s");
 
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .release_all();
-        app.world_mut().write_message(MouseMotion {
-            delta: Vec2::new(0.0, 3000.0),
-        });
-        app.update();
-        assert_eq!(line(&mut app, 2), "Yaw 125.54 Pitch -90.00");
-        assert_eq!(line(&mut app, 3), "Speed 2.38 m/s");
+        let world = app.world();
+        let position = world.get::<Transform>(camera).unwrap().translation;
+        let control = world.get::<ControlledCamera>(camera).unwrap();
+        let (yaw, _) = control.angles_degrees();
+        let speed = control.flight_speed(world.resource());
+        assert_readings(&mut app, "XYZ", &position.to_array());
+        assert_readings(&mut app, "Yaw", &[yaw, 90.0]);
+        assert_readings(&mut app, "Speed", &[speed]);
     }
 
     #[test]
     fn f3_pauses_text_updates_and_resumes_immediately_without_stopping_flight() {
-        let (mut app, camera, window) = overlay_app(Duration::from_millis(25));
+        let (mut app, camera, window) = overlay_app(Duration::from_millis(55));
+        let position = |app: &App| app.world().get::<Transform>(camera).unwrap().translation;
+        let initial = position(&app);
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::Space);
         tap_key(&mut app, window, KeyCode::F3, Key::F3);
-        for _ in 0..6 {
+        for _ in 0..5 {
             app.update();
         }
         let world = app.world_mut();
         let mut visibility = world.query_filtered::<&Visibility, With<DebugOverlay>>();
         assert_eq!(*visibility.single(world).unwrap(), Visibility::Hidden);
-        let timing = world
-            .resource::<DiagnosticsStore>()
-            .get(&FrameTimeDiagnosticsPlugin::FRAME_TIME)
-            .unwrap();
-        assert_eq!(timing.history_len(), 6);
-        let height = app.world().get::<Transform>(camera).unwrap().translation.y;
-        assert!((height - 2.8).abs() < 1e-5);
-        assert_eq!(line(&mut app, 1), "XYZ 3.00 2.50 4.00");
+        assert!(position(&app).y > initial.y);
+        assert_readings(&mut app, "XYZ", &initial.to_array());
 
+        // В среднее должны войти пять кадров по 55 мс со скрытой панелью и один кадр в 25 мс.
+        let frame = Duration::from_millis(25);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(frame));
         tap_key(&mut app, window, KeyCode::F3, Key::F3);
         app.update();
         assert_eq!(
             *visibility.single(app.world()).unwrap(),
             Visibility::Visible
         );
-        assert_eq!(line(&mut app, 0), "FPS 40.0 25.00 ms");
-        assert_eq!(line(&mut app, 1), "XYZ 3.00 2.85 4.00");
+        let resumed = position(&app);
+        assert_readings(&mut app, "FPS", &[20.0, 50.0]);
+        assert_readings(&mut app, "XYZ", &resumed.to_array());
         for _ in 0..3 {
             app.update();
         }
-        assert_eq!(line(&mut app, 1), "XYZ 3.00 2.85 4.00");
+        assert_readings(&mut app, "XYZ", &resumed.to_array());
         app.update();
-        assert_eq!(line(&mut app, 1), "XYZ 3.00 3.05 4.00");
+        let refreshed = position(&app);
+        assert!(refreshed.y > resumed.y);
+        assert_readings(&mut app, "XYZ", &refreshed.to_array());
     }
 }

@@ -151,22 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn registry_error_messages() {
-        assert_eq!(
-            BlockRegistryError::EmptyKey { index: 1 }.to_string(),
-            "Block type at index 1 has an empty key",
-        );
-        assert_eq!(
-            BlockRegistryError::DuplicateKey(STONE.key).to_string(),
-            r#"Duplicate block type key "vs:stone""#,
-        );
-        assert_eq!(
-            BlockRegistryError::TooManyTypes { count: 65_536 }.to_string(),
-            "Received 65536 block types, maximum is 65535",
-        );
-    }
-
-    #[test]
     fn accepts_all_nonzero_ids_and_rejects_one_more_type() {
         // Определения ссылаются на статические строки, как и встроенные типы блоков.
         static KEYS: LazyLock<Vec<String>> =

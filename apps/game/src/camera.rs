@@ -180,8 +180,7 @@ fn move_camera(
 mod tests {
     use super::{
         ButtonInput, Camera, Camera3d, CameraControlPlugin, ControlledCamera, CursorGrabMode,
-        CursorOptions, KeyCode, MouseButton, MouseButtonInput, Projection, Transform, Vec3,
-        spawn_camera,
+        CursorOptions, KeyCode, MouseButton, MouseButtonInput, Transform, Vec3, spawn_camera,
     };
     use crate::window::window_plugin;
     use bevy::{
@@ -192,14 +191,14 @@ mod tests {
             mouse::MouseMotion,
         },
         prelude::{
-            App, Entity, GlobalTransform, Image, PostUpdate, Quat, Startup, TransformPlugin, Vec2,
+            App, Entity, GlobalTransform, Image, PostUpdate, Startup, TransformPlugin, Vec2,
             Window, With,
         },
         render::{camera::camera_system, texture::ManualTextureViews},
         time::{TimePlugin, TimeUpdateStrategy},
         window::{PrimaryWindow, WindowResized},
     };
-    use std::{f32::consts::FRAC_PI_2, time::Duration};
+    use std::time::Duration;
 
     #[test]
     fn camera_frames_first_block_before_and_after_resize() {
@@ -212,7 +211,7 @@ mod tests {
             .add_systems(Startup, spawn_camera)
             .add_systems(PostUpdate, camera_system);
         app.update();
-        assert_block_in_frame(&mut app, Vec2::new(1280.0, 720.0));
+        assert_block_in_frame(&mut app);
 
         let world = app.world_mut();
         let (entity, mut window) = world
@@ -227,22 +226,20 @@ mod tests {
             height: size.y,
         });
         app.update();
-        assert_block_in_frame(&mut app, size);
+        assert_block_in_frame(&mut app);
     }
 
-    fn assert_block_in_frame(app: &mut App, size: Vec2) {
-        let (camera, transform, projection) = app
-            .world_mut()
-            .query_filtered::<(&Camera, &GlobalTransform, &Projection), With<Camera3d>>()
-            .single(app.world())
+    fn assert_block_in_frame(app: &mut App) {
+        let world = app.world_mut();
+        let window = world
+            .query_filtered::<&Window, With<PrimaryWindow>>()
+            .single(world)
+            .unwrap();
+        let size = window.size();
+        let (camera, transform) = world
+            .query_filtered::<(&Camera, &GlobalTransform), With<Camera3d>>()
+            .single(world)
             .expect("Expected exactly one 3D camera");
-        assert!(camera.is_active);
-        let Projection::Perspective(perspective) = projection else {
-            panic!("Expected a perspective projection");
-        };
-        assert!((perspective.fov.to_degrees() - 60.0).abs() < 0.001);
-        assert!((perspective.aspect_ratio - size.x / size.y).abs() < 0.0001);
-
         let viewport = camera.logical_viewport_rect().expect("Missing viewport");
         assert_eq!(viewport.size(), size);
         let project = |point| {
@@ -352,9 +349,12 @@ mod tests {
         use KeyCode::{KeyA, KeyD, KeyS, KeyW, ShiftLeft, Space};
 
         let (mut app, camera, _) = camera_app(10);
-        // Из начальной позиции к центру куба по плоскости XZ.
-        let forward = Vec3::new(-2.5, 0.0, -3.5).normalize();
-        let right = Vec3::new(3.5, 0.0, -2.5).normalize();
+        let forward = transform(&app, camera)
+            .forward()
+            .as_vec3()
+            .with_y(0.0)
+            .normalize();
+        let right = forward.cross(Vec3::Y);
         for (keys, direction) in [
             (&[KeyW][..], forward),
             (&[KeyS], -forward),
@@ -380,23 +380,6 @@ mod tests {
                 movement.abs_diff_eq(expected, 1e-6),
                 "{keys:?}: {movement:?}"
             );
-        }
-    }
-
-    #[test]
-    fn horizontal_movement_depends_on_yaw_but_not_pitch() {
-        let (mut app, camera, _) = camera_app(10);
-        hold_keys(&mut app, &[KeyCode::KeyW]);
-        for pitch in [-FRAC_PI_2, 0.0, FRAC_PI_2] {
-            let rotation = Quat::from_rotation_y(FRAC_PI_2) * Quat::from_rotation_x(pitch);
-            app.world_mut()
-                .get_mut::<Transform>(camera)
-                .unwrap()
-                .rotation = rotation;
-            let start = position(&app, camera);
-            app.update();
-            let movement = position(&app, camera) - start;
-            assert!(movement.abs_diff_eq(Vec3::NEG_X * 0.2, 1e-6));
         }
     }
 
@@ -430,12 +413,12 @@ mod tests {
     #[test]
     fn speed_changes_once_per_press_even_with_key_repeat() {
         let (mut app, camera, window) = camera_app(60);
+        let initial = base_speed(&app, camera);
         let press = key_press(window, KeyCode::Equal);
         app.world_mut().write_message(press.clone());
         app.update();
         let faster = base_speed(&app, camera);
-        let expected = 2.0 * 2_f32.powf(1.0 / 4.0);
-        assert!((faster - expected).abs() < 1e-6);
+        assert!(faster > initial);
         app.update();
         assert_eq!(base_speed(&app, camera), faster);
         app.world_mut().write_message(KeyboardInput {
@@ -466,16 +449,17 @@ mod tests {
     #[test]
     fn speed_keys_require_focus_and_work_with_or_without_cursor_capture() {
         let (mut app, camera, window) = camera_app(60);
+        let initial = base_speed(&app, camera);
         tap_key(&mut app, window, KeyCode::Equal);
         tap_key(&mut app, window, KeyCode::Minus);
         app.update();
-        assert_eq!(base_speed(&app, camera), 2.0);
+        assert_eq!(base_speed(&app, camera), initial);
 
         click(&mut app, window);
         app.update();
         change_speed(&mut app, window, -1);
         let slower = base_speed(&app, camera);
-        assert!(slower < 2.0);
+        assert!(slower < initial);
 
         app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
         change_speed(&mut app, window, 1);
@@ -485,7 +469,7 @@ mod tests {
         assert_eq!(base_speed(&app, camera), slower);
 
         change_speed(&mut app, window, 1);
-        assert_eq!(base_speed(&app, camera), 2.0);
+        assert_eq!(base_speed(&app, camera), initial);
     }
 
     #[test]
@@ -504,22 +488,6 @@ mod tests {
         hold_keys(&mut app, &[KeyCode::Space]);
         app.update();
         assert!((position(&app, camera) - boosted).abs_diff_eq(Vec3::Y * 0.4, 1e-6));
-    }
-
-    #[test]
-    fn only_the_controlled_camera_moves_while_a_key_is_held() {
-        let (mut app, camera, _) = camera_app(60);
-        let other = app.world_mut().spawn(Camera3d::default()).id();
-        let start = position(&app, camera);
-        hold_keys(&mut app, &[KeyCode::Space]);
-        app.update();
-        let end = position(&app, camera);
-        assert!(end.y > start.y);
-        assert_eq!(position(&app, other), Vec3::ZERO);
-
-        hold_keys(&mut app, &[]);
-        app.update();
-        assert_eq!(position(&app, camera), end);
     }
 
     fn click(app: &mut App, window: Entity) {

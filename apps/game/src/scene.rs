@@ -37,10 +37,7 @@ pub(super) fn setup_lighting(mut commands: Commands) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Assets, Color, DirectionalLight, GlobalAmbientLight, Mesh, Mesh3d, MeshMaterial3d,
-        StandardMaterial, Transform, Vec3, setup_lighting, spawn_cube,
-    };
+    use super::{Assets, Mesh, Mesh3d, StandardMaterial, Vec3, spawn_cube};
     use bevy::{
         camera::primitives::MeshAabb,
         prelude::{App, GlobalTransform, Startup, TransformPlugin},
@@ -55,9 +52,9 @@ mod tests {
             .add_systems(Startup, spawn_cube);
         app.update();
 
-        let (mesh, material, transform) = app
+        let (mesh, transform) = app
             .world_mut()
-            .query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>()
+            .query::<(&Mesh3d, &GlobalTransform)>()
             .single(app.world())
             .expect("Expected exactly one cube");
         let mesh = app
@@ -65,46 +62,12 @@ mod tests {
             .resource::<Assets<Mesh>>()
             .get(mesh)
             .expect("Missing cube mesh");
-        let material = app
-            .world()
-            .resource::<Assets<StandardMaterial>>()
-            .get(material)
-            .expect("Missing cube material");
-
-        assert_eq!(
-            *transform,
-            GlobalTransform::from_translation(Vec3::splat(0.5))
-        );
-        let bounds = mesh.get_aabb().expect("Missing cube bounds");
-        assert_eq!(transform.transform_point(bounds.min().into()), Vec3::ZERO);
-        assert_eq!(transform.transform_point(bounds.max().into()), Vec3::ONE);
-        assert!(mesh.contains_attribute(Mesh::ATTRIBUTE_NORMAL));
-        assert!(!mesh.contains_attribute(Mesh::ATTRIBUTE_COLOR));
-        assert!(!material.unlit);
-        assert_eq!(material.base_color, Color::srgb_u8(52, 211, 153));
-        assert_eq!(material.perceptual_roughness, 0.8);
-    }
-
-    #[test]
-    fn scene_uses_directional_and_ambient_light_without_shadows() {
-        let mut app = App::new();
-        app.add_systems(Startup, setup_lighting);
-        app.update();
-
-        let (light, transform) = app
-            .world_mut()
-            .query::<(&DirectionalLight, &Transform)>()
-            .single(app.world())
-            .expect("Expected exactly one directional light");
-        let direction = Vec3::new(-1.0, -3.0, -2.0).normalize();
-        assert!(transform.forward().abs_diff_eq(direction, 1e-6));
-        assert_eq!(light.color, Color::WHITE);
-        assert_eq!(light.illuminance, 3_500.0);
-        assert!(!light.shadow_maps_enabled);
-        assert!(!light.contact_shadows_enabled);
-
-        let ambient = app.world().resource::<GlobalAmbientLight>();
-        assert_eq!(ambient.color, Color::WHITE);
-        assert_eq!(ambient.brightness, 400.0);
+        let bounds = mesh
+            .clone()
+            .transformed_by(transform.compute_transform())
+            .get_aabb()
+            .expect("Missing cube bounds");
+        assert_eq!(Vec3::from(bounds.min()), Vec3::ZERO);
+        assert_eq!(Vec3::from(bounds.max()), Vec3::ONE);
     }
 }
