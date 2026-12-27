@@ -1,3 +1,4 @@
+use crate::VoxelMask;
 use foldhash::{HashMap, HashMapExt};
 use std::num::NonZeroU16;
 use thiserror::Error;
@@ -23,6 +24,43 @@ pub struct BlockType {
     pub key: &'static str,
 }
 
+/// Состояние непустого воксельного блока. Все занятые воксели имеют один тип.
+///
+/// Например, каменный куб и каменная плита имеют одинаковый [`BlockTypeId`],
+/// но разные маски заполненности.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockState {
+    block_type: BlockTypeId,
+    mask: VoxelMask,
+}
+
+impl BlockState {
+    /// Возвращает `None`, если в маске нет ни одного занятого вокселя.
+    pub const fn new(block_type: BlockTypeId, mask: VoxelMask) -> Option<Self> {
+        if mask.is_empty() {
+            return None;
+        }
+
+        Some(Self { block_type, mask })
+    }
+
+    /// Создаёт блок, заполняющий всю ячейку.
+    pub const fn full(block_type: BlockTypeId) -> Self {
+        Self {
+            block_type,
+            mask: VoxelMask::FULL,
+        }
+    }
+
+    pub const fn block_type(self) -> BlockTypeId {
+        self.block_type
+    }
+
+    pub const fn mask(self) -> VoxelMask {
+        self.mask
+    }
+}
+
 /// Ошибка создания реестра типов блоков.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BlockRegistryError {
@@ -42,14 +80,16 @@ pub enum BlockRegistryError {
 /// Неизменяемый реестр типов блоков. Порядок определений задаёт их числовые ID.
 ///
 /// ```
-/// use vs_world::{BlockRegistry, BlockType};
+/// use vs_world::{BlockRegistry, BlockState, BlockType};
 ///
 /// let registry = BlockRegistry::new(vec![
 ///     BlockType { key: "vs:stone" },
 ///     BlockType { key: "vs:dirt" },
 /// ])?;
 /// let stone = registry.id("vs:stone").unwrap();
-/// assert_eq!(registry.get(stone).unwrap().key, "vs:stone");
+/// let cube = BlockState::full(stone);
+/// assert!(cube.mask().is_full());
+/// assert_eq!(registry.get(cube.block_type()).unwrap().key, "vs:stone");
 /// # Ok::<(), vs_world::BlockRegistryError>(())
 /// ```
 #[derive(Debug)]
@@ -94,7 +134,8 @@ impl BlockRegistry {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockRegistry, BlockRegistryError, BlockType, BlockTypeId};
+    use super::{BlockRegistry, BlockRegistryError, BlockState, BlockType, BlockTypeId};
+    use crate::{LocalVoxelPos, VoxelMask};
     use std::sync::LazyLock;
 
     const STONE: BlockType = BlockType { key: "vs:stone" };
@@ -105,6 +146,19 @@ mod tests {
     fn id_and_optional_id_fit_in_two_bytes() {
         assert_eq!(size_of::<BlockTypeId>(), 2);
         assert_eq!(size_of::<Option<BlockTypeId>>(), 2);
+    }
+
+    #[test]
+    fn block_state_requires_at_least_one_filled_voxel() {
+        let registry = BlockRegistry::new(vec![DIRT, STONE]).unwrap();
+        let stone = registry.id(STONE.key).unwrap();
+        let mut mask = VoxelMask::EMPTY;
+        assert_eq!(BlockState::new(stone, mask), None);
+
+        mask.set_filled(LocalVoxelPos::new(3, 3, 3).unwrap(), true);
+        let state = BlockState::new(stone, mask).unwrap();
+        assert_eq!(state.block_type(), stone);
+        assert_eq!(state.mask(), mask);
     }
 
     #[test]
