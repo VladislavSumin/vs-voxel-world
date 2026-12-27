@@ -1,4 +1,5 @@
 mod camera;
+mod diagnostics;
 mod scene;
 
 use bevy::{
@@ -10,7 +11,7 @@ fn main() -> AppExit {
     App::new()
         .insert_resource(WinitSettings::game())
         .add_plugins(DefaultPlugins.set(window_plugin()))
-        .add_plugins(camera::CameraControlPlugin)
+        .add_plugins((camera::CameraControlPlugin, diagnostics::DebugOverlayPlugin))
         .add_systems(Startup, (scene::spawn_cube, scene::setup_lighting))
         .run()
 }

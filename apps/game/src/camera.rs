@@ -3,8 +3,8 @@ use bevy::{
     prelude::{
         App, ButtonInput, Camera, Camera3d, ClearColorConfig, Color, Commands, Component,
         DetectChanges, Entity, EulerRot, IntoScheduleConfigs, KeyCode, MessageReader, MouseButton,
-        PerspectiveProjection, Plugin, Projection, Quat, Ref, Res, Single, Startup, Time,
-        Transform, Update, Vec2, Vec3, Window, With,
+        PerspectiveProjection, Plugin, Projection, Quat, Ref, Res, Single, Startup, SystemSet,
+        Time, Transform, Update, Vec2, Vec3, Window, With,
     },
     render::view::{DebandDither, Msaa, Tonemapping},
     window::{CursorGrabMode, CursorOptions, PrimaryWindow},
@@ -20,6 +20,9 @@ const MOUSE_SENSITIVITY: f32 = 0.1_f32.to_radians();
 
 pub(super) struct CameraControlPlugin;
 
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct CameraControlSystems;
+
 impl Plugin for CameraControlPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, spawn_camera).add_systems(
@@ -30,7 +33,8 @@ impl Plugin for CameraControlPlugin {
                     .chain()
                     .run_if(primary_window_focused),
             )
-                .chain(),
+                .chain()
+                .in_set(CameraControlSystems),
         );
     }
 }
@@ -40,16 +44,28 @@ impl Plugin for CameraControlPlugin {
 // нельзя однозначно разделить. Храним yaw и pitch отдельно, чтобы не терять
 // курс для WASD, и строим из них поворот без крена.
 #[derive(Component)]
-struct ControlledCamera {
+pub(super) struct ControlledCamera {
     yaw: f32,
     pitch: f32,
     speed_step: i8,
 }
 
 impl ControlledCamera {
+    pub(super) fn angles_degrees(&self) -> (f32, f32) {
+        (self.yaw.to_degrees(), self.pitch.to_degrees())
+    }
+
     fn base_speed(&self) -> f32 {
         // Считаем от начальной скорости, чтобы при смене шага не копилась погрешность.
         DEFAULT_CAMERA_SPEED * (f32::from(self.speed_step) / SPEED_STEPS_PER_DOUBLING).exp2()
+    }
+
+    pub(super) fn flight_speed(&self, keyboard: &ButtonInput<KeyCode>) -> f32 {
+        let mut speed = self.base_speed();
+        if keyboard.pressed(KeyCode::ControlLeft) {
+            speed *= BOOST_MULTIPLIER;
+        }
+        speed
     }
 }
 
@@ -80,7 +96,7 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-fn primary_window_focused(window: Single<&Window, With<PrimaryWindow>>) -> bool {
+pub(super) fn primary_window_focused(window: Single<&Window, With<PrimaryWindow>>) -> bool {
     window.focused
 }
 
@@ -159,11 +175,7 @@ fn move_camera(
 
     // Ограничиваем общую скорость, в том числе при движении по диагонали с набором высоты.
     if let Some(direction) = direction.try_normalize() {
-        let mut speed = camera.base_speed();
-        if keyboard.pressed(KeyCode::ControlLeft) {
-            speed *= BOOST_MULTIPLIER;
-        }
-        transform.translation += direction * speed * time.delta_secs();
+        transform.translation += direction * camera.flight_speed(&keyboard) * time.delta_secs();
     }
 }
 

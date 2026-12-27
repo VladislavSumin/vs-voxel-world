@@ -11,6 +11,8 @@ bevy = { workspace = true, features = [
     "wayland",
     "bevy_core_pipeline",
     "bevy_pbr",
+    "bevy_ui_render",
+    "default_font",
 ] }
 
 [lints]
