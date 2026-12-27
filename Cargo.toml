@@ -13,6 +13,7 @@ edition = "2024"
 [workspace.dependencies]
 bevy = { version = "0.20.1", default-features = false }
 foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
+thiserror = "2.0.24"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

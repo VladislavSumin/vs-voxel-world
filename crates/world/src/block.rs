@@ -1,5 +1,6 @@
 use foldhash::{HashMap, HashMapExt};
-use std::{error::Error, fmt, num::NonZeroU16};
+use std::num::NonZeroU16;
+use thiserror::Error;
 
 /// Номер типа блока в конкретном [`BlockRegistry`].
 ///
@@ -23,29 +24,20 @@ pub struct BlockType {
 }
 
 /// Ошибка создания реестра типов блоков.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum BlockRegistryError {
     /// У определения с указанным индексом во входном списке пустой ключ.
+    #[error("Block type at index {index} has an empty key")]
     EmptyKey { index: usize },
+
     /// Этот ключ уже встречался во входном списке.
+    #[error("Duplicate block type key {0:?}")]
     DuplicateKey(&'static str),
+
     /// Число определений превышает 65 535.
+    #[error("Received {count} block types, maximum is {max}", max = u16::MAX)]
     TooManyTypes { count: usize },
 }
-
-impl fmt::Display for BlockRegistryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyKey { index } => write!(f, "Block type at index {index} has an empty key"),
-            Self::DuplicateKey(key) => write!(f, "Duplicate block type key {key:?}"),
-            Self::TooManyTypes { count } => {
-                write!(f, "Received {count} block types, maximum is {}", u16::MAX)
-            }
-        }
-    }
-}
-
-impl Error for BlockRegistryError {}
 
 /// Неизменяемый реестр типов блоков. Порядок определений задаёт их числовые ID.
 ///
@@ -155,6 +147,22 @@ mod tests {
         assert_eq!(
             BlockRegistry::new(vec![STONE, DIRT, STONE]).unwrap_err(),
             BlockRegistryError::DuplicateKey(STONE.key),
+        );
+    }
+
+    #[test]
+    fn registry_error_messages() {
+        assert_eq!(
+            BlockRegistryError::EmptyKey { index: 1 }.to_string(),
+            "Block type at index 1 has an empty key",
+        );
+        assert_eq!(
+            BlockRegistryError::DuplicateKey(STONE.key).to_string(),
+            r#"Duplicate block type key "vs:stone""#,
+        );
+        assert_eq!(
+            BlockRegistryError::TooManyTypes { count: 65_536 }.to_string(),
+            "Received 65536 block types, maximum is 65535",
         );
     }
 

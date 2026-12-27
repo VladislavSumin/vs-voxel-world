@@ -22,7 +22,11 @@
 2. `registry.id("vs:stone")` ищет точное совпадение ключа с учётом регистра. Неизвестный ключ даёт `None`.
 3. `registry.get(id)` читает описание из вектора по индексу `id - 1`. Если индекс за границами вектора, получаем `None`. При обработке блоков с известным ID строки не хешируем.
 
+### Ошибки создания реестра
+
 Допустимы от 0 до 65 535 определений. При превышении лимита получаем `BlockRegistryError::TooManyTypes`, при пустом ключе — `EmptyKey` с индексом определения от нуля, при повторном — `DuplicateKey` с самим ключом.
+
+Для собственных типов ошибок в `vs-world` используем [`thiserror`](https://docs.rs/thiserror/2.0.24/thiserror/). У каждого варианта `BlockRegistryError` в атрибуте `#[error(...)]` задано английское сообщение. При компиляции макрос `#[derive(Error)]` генерирует реализации `std::fmt::Display` и `std::error::Error`. Вызывающий код может разобрать ошибку через `match` или вывести её текст в лог.
 
 ### Почему ID начинается с единицы
 
@@ -32,7 +36,7 @@
 
 В `vs-world` используем [`foldhash::HashMap`](https://docs.rs/foldhash/0.2.0/foldhash/type.HashMap.html). Это стандартная карта с `foldhash::fast::RandomState`. Для вызовов `new` и `with_capacity` импортируем также трейт `foldhash::HashMapExt`. Случайное начальное значение хешера не влияет на выдачу ID, так как мы обходим вектор определений.
 
-В клиенте можно использовать [`bevy::platform::collections::HashMap`](https://docs.rs/bevy_platform/0.20.1/bevy_platform/collections/hash_map/struct.HashMap.html). В Bevy 0.20.1 это обёртка над `hashbrown` с `FixedHasher` на основе FoldHash. В `vs-world` подключаем только `foldhash` с той же возможностью `std`, что и у Bevy. Библиотека мира собирается без игрового движка.
+В клиенте можно использовать [`bevy::platform::collections::HashMap`](https://docs.rs/bevy_platform/0.20.1/bevy_platform/collections/hash_map/struct.HashMap.html). В Bevy 0.20.1 это обёртка над `hashbrown` с `FixedHasher` на основе FoldHash. В `vs-world` подключаем `foldhash` напрямую с флагом `std`, как и в Bevy. Библиотека мира собирается без игрового движка.
 
 Правило [`clippy::disallowed_types`](../clippy.toml) запрещает прямое использование `std::collections::HashMap` во всём Workspace, даже с явно указанным хешером. Clippy проверяет путь к типу. Псевдоним `foldhash::HashMap` и карта Bevy разрешены.
 
