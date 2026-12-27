@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "apps/game",
+    "crates/world",
 ]
 default-members = ["apps/game"]
 
