@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/game",
+]
+default-members = ["apps/game"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"

@@ -1,0 +1,6 @@
+[package]
+name = "vs-voxel-world"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
