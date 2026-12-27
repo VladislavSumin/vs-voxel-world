@@ -1,3 +1,5 @@
+mod camera;
+
 use bevy::{
     prelude::{App, AppExit, DefaultPlugins, PluginGroup, Startup, Window, WindowPlugin},
     winit::WinitSettings,
@@ -5,9 +7,9 @@ use bevy::{
 
 fn main() -> AppExit {
     App::new()
-        .insert_resource(WinitSettings::desktop_app())
+        .insert_resource(WinitSettings::game())
         .add_plugins(DefaultPlugins.set(window_plugin()))
-        .add_systems(Startup, hello_world)
+        .add_systems(Startup, camera::spawn_camera)
         .run()
 }
 
@@ -20,10 +22,6 @@ fn window_plugin() -> WindowPlugin {
         }),
         ..Default::default()
     }
-}
-
-fn hello_world() {
-    println!("Hello, Bevy!");
 }
 
 #[cfg(test)]
