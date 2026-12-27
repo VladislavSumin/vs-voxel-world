@@ -10,6 +10,7 @@ bevy = { workspace = true, features = [
     "x11",
     "wayland",
     "bevy_core_pipeline",
+    "bevy_pbr",
 ] }
 
 [lints]
