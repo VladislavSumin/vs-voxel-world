@@ -11,7 +11,11 @@ use bevy::{
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-const CAMERA_SPEED: f32 = 2.0; // м/с
+const DEFAULT_CAMERA_SPEED: f32 = 2.0; // м/с
+const SPEED_STEPS_PER_DOUBLING: f32 = 4.0;
+const MIN_SPEED_STEP: i8 = -12;
+const MAX_SPEED_STEP: i8 = 16;
+const BOOST_MULTIPLIER: f32 = 4.0;
 const MOUSE_SENSITIVITY: f32 = 0.1_f32.to_radians();
 
 pub(super) struct CameraControlPlugin;
@@ -22,8 +26,9 @@ impl Plugin for CameraControlPlugin {
             Update,
             (
                 update_cursor_capture,
-                rotate_camera,
-                move_camera.run_if(primary_window_focused),
+                (adjust_camera_speed, rotate_camera, move_camera)
+                    .chain()
+                    .run_if(primary_window_focused),
             )
                 .chain(),
         );
@@ -38,6 +43,14 @@ impl Plugin for CameraControlPlugin {
 struct ControlledCamera {
     yaw: f32,
     pitch: f32,
+    speed_step: i8,
+}
+
+impl ControlledCamera {
+    fn base_speed(&self) -> f32 {
+        // Считаем от начальной скорости, чтобы при смене шага не копилась погрешность.
+        DEFAULT_CAMERA_SPEED * (f32::from(self.speed_step) / SPEED_STEPS_PER_DOUBLING).exp2()
+    }
 }
 
 fn spawn_camera(mut commands: Commands) {
@@ -45,7 +58,11 @@ fn spawn_camera(mut commands: Commands) {
     let transform = Transform::from_xyz(3.0, 2.5, 4.0).looking_at(Vec3::splat(0.5), Vec3::Y);
     let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
     commands.spawn((
-        ControlledCamera { yaw, pitch },
+        ControlledCamera {
+            yaw,
+            pitch,
+            speed_step: 0,
+        },
         Camera3d::default(),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::srgb_u8(32, 48, 64)),
@@ -91,6 +108,19 @@ fn update_cursor_capture(
     }
 }
 
+fn adjust_camera_speed(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mut camera: Single<&mut ControlledCamera>,
+) {
+    let delta = i8::from(keyboard.just_pressed(KeyCode::Equal))
+        - i8::from(keyboard.just_pressed(KeyCode::Minus));
+    let step = (camera.speed_step + delta).clamp(MIN_SPEED_STEP, MAX_SPEED_STEP);
+    // Даже запись прежнего значения пометила бы компонент в Bevy как изменённый.
+    if step != camera.speed_step {
+        camera.speed_step = step;
+    }
+}
+
 fn rotate_camera(
     motion: Res<AccumulatedMouseMotion>,
     cursor: Single<Ref<CursorOptions>, With<PrimaryWindow>>,
@@ -113,14 +143,15 @@ fn rotate_camera(
 fn move_camera(
     keyboard: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
-    mut camera: Single<&mut Transform, With<ControlledCamera>>,
+    camera: Single<(&ControlledCamera, &mut Transform)>,
 ) {
+    let (camera, mut transform) = camera.into_inner();
     let axis = |positive, negative| {
         f32::from(keyboard.pressed(positive)) - f32::from(keyboard.pressed(negative))
     };
 
     // Без крена ось вправо сохраняет курс даже при взгляде строго вверх или вниз.
-    let right = camera.right().as_vec3().with_y(0.0).normalize_or_zero();
+    let right = transform.right().as_vec3().with_y(0.0).normalize_or_zero();
     let forward = Vec3::Y.cross(right);
     let direction = forward * axis(KeyCode::KeyW, KeyCode::KeyS)
         + right * axis(KeyCode::KeyD, KeyCode::KeyA)
@@ -128,7 +159,11 @@ fn move_camera(
 
     // Ограничиваем общую скорость, в том числе при движении по диагонали с набором высоты.
     if let Some(direction) = direction.try_normalize() {
-        camera.translation += direction * CAMERA_SPEED * time.delta_secs();
+        let mut speed = camera.base_speed();
+        if keyboard.pressed(KeyCode::ControlLeft) {
+            speed *= BOOST_MULTIPLIER;
+        }
+        transform.translation += direction * speed * time.delta_secs();
     }
 }
 
@@ -143,7 +178,7 @@ mod tests {
         asset::{AssetEvent, Assets},
         input::{
             ButtonState, InputPlugin,
-            keyboard::{Key, KeyboardInput},
+            keyboard::{Key, KeyboardInput, NativeKey},
             mouse::MouseMotion,
         },
         prelude::{
@@ -254,6 +289,46 @@ mod tests {
         }
     }
 
+    fn key_press(window: Entity, key_code: KeyCode) -> KeyboardInput {
+        KeyboardInput {
+            key_code,
+            // Проверяем привязку к физической клавише без символа конкретной раскладки.
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window,
+        }
+    }
+
+    fn tap_key(app: &mut App, window: Entity, key_code: KeyCode) {
+        let press = key_press(window, key_code);
+        app.world_mut().write_message(press.clone());
+        app.world_mut().write_message(KeyboardInput {
+            state: ButtonState::Released,
+            ..press
+        });
+    }
+
+    fn change_speed(app: &mut App, window: Entity, steps: i8) {
+        let key = if steps < 0 {
+            KeyCode::Minus
+        } else {
+            KeyCode::Equal
+        };
+        for _ in 0..steps.unsigned_abs() {
+            tap_key(app, window, key);
+            app.update();
+        }
+    }
+
+    fn base_speed(app: &App, camera: Entity) -> f32 {
+        app.world()
+            .get::<ControlledCamera>(camera)
+            .unwrap()
+            .base_speed()
+    }
+
     fn position(app: &App, camera: Entity) -> Vec3 {
         transform(app, camera).translation
     }
@@ -316,17 +391,109 @@ mod tests {
     }
 
     #[test]
-    fn diagonal_flight_covers_two_meters_per_second_at_different_frame_rates() {
+    fn flight_speed_is_independent_of_direction_and_frame_rate() {
+        use KeyCode::{ControlLeft, KeyD, KeyW, ShiftLeft, Space};
+
         for fps in [30, 120] {
-            let (mut app, camera, _) = camera_app(fps);
-            let start = position(&app, camera);
-            hold_keys(&mut app, &[KeyCode::KeyW, KeyCode::KeyD, KeyCode::Space]);
-            for _ in 0..fps {
-                app.update();
+            for (steps, keys, expected) in [
+                (0, &[KeyW, KeyD, Space][..], 2.0),
+                (-12, &[ShiftLeft], 0.25),
+                (4, &[Space, ControlLeft], 16.0),
+                (16, &[KeyW, KeyD, Space, ControlLeft], 128.0),
+            ] {
+                let (mut app, camera, window) = camera_app(fps);
+                change_speed(&mut app, window, steps);
+                let start = position(&app, camera);
+                hold_keys(&mut app, keys);
+                for _ in 0..fps {
+                    app.update();
+                }
+                let distance = position(&app, camera).distance(start);
+                assert!(
+                    (distance - expected).abs() < 1e-4 * expected,
+                    "{fps} FPS, {keys:?}: {distance} m"
+                );
             }
-            let distance = position(&app, camera).distance(start);
-            assert!((distance - 2.0).abs() < 1e-4, "{fps} FPS: {distance} m");
         }
+    }
+
+    #[test]
+    fn speed_changes_once_per_press_even_with_key_repeat() {
+        let (mut app, camera, window) = camera_app(60);
+        let press = key_press(window, KeyCode::Equal);
+        app.world_mut().write_message(press.clone());
+        app.update();
+        let faster = base_speed(&app, camera);
+        let expected = 2.0 * 2_f32.powf(1.0 / 4.0);
+        assert!((faster - expected).abs() < 1e-6);
+        app.update();
+        assert_eq!(base_speed(&app, camera), faster);
+        app.world_mut().write_message(KeyboardInput {
+            repeat: true,
+            ..press
+        });
+        app.update();
+        assert_eq!(base_speed(&app, camera), faster);
+    }
+
+    #[test]
+    fn speed_steps_are_bounded_and_reversible() {
+        let (mut app, camera, window) = camera_app(60);
+        assert_eq!(base_speed(&app, camera), 2.0);
+        for (steps, expected) in [
+            (4, 4.0),
+            (-4, 2.0),
+            (17, 32.0),
+            (-16, 2.0),
+            (-13, 0.25),
+            (12, 2.0),
+        ] {
+            change_speed(&mut app, window, steps);
+            assert_eq!(base_speed(&app, camera), expected);
+        }
+    }
+
+    #[test]
+    fn speed_keys_require_focus_and_work_with_or_without_cursor_capture() {
+        let (mut app, camera, window) = camera_app(60);
+        tap_key(&mut app, window, KeyCode::Equal);
+        tap_key(&mut app, window, KeyCode::Minus);
+        app.update();
+        assert_eq!(base_speed(&app, camera), 2.0);
+
+        click(&mut app, window);
+        app.update();
+        change_speed(&mut app, window, -1);
+        let slower = base_speed(&app, camera);
+        assert!(slower < 2.0);
+
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        change_speed(&mut app, window, 1);
+        assert_eq!(base_speed(&app, camera), slower);
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.update();
+        assert_eq!(base_speed(&app, camera), slower);
+
+        change_speed(&mut app, window, 1);
+        assert_eq!(base_speed(&app, camera), 2.0);
+    }
+
+    #[test]
+    fn boost_uses_the_new_speed_immediately_and_only_while_held() {
+        let (mut app, camera, window) = camera_app(10);
+        change_speed(&mut app, window, 3);
+        // Четвёртое нажатие удваивает базовую скорость до 4 м/с в этом же кадре.
+        let start = position(&app, camera);
+        hold_keys(&mut app, &[KeyCode::Space, KeyCode::ControlLeft]);
+        tap_key(&mut app, window, KeyCode::Equal);
+        app.update();
+        let boosted = position(&app, camera);
+        assert!((boosted - start).abs_diff_eq(Vec3::Y * 1.6, 1e-6));
+        assert_eq!(base_speed(&app, camera), 4.0);
+
+        hold_keys(&mut app, &[KeyCode::Space]);
+        app.update();
+        assert!((position(&app, camera) - boosted).abs_diff_eq(Vec3::Y * 0.4, 1e-6));
     }
 
     #[test]
@@ -386,14 +553,7 @@ mod tests {
         app.update();
         assert_eq!(transform(&app, camera), initial);
 
-        app.world_mut().write_message(KeyboardInput {
-            key_code: KeyCode::Escape,
-            logical_key: Key::Escape,
-            state: ButtonState::Pressed,
-            text: None,
-            repeat: false,
-            window,
-        });
+        tap_key(&mut app, window, KeyCode::Escape);
         mouse_frame(&mut app, 10.0, 50.0);
         assert_cursor(&app, window, CursorGrabMode::None);
         assert_eq!(transform(&app, camera), initial);
