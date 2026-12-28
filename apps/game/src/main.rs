@@ -1,5 +1,6 @@
 mod camera;
 mod diagnostics;
+mod meshing;
 mod scene;
 mod window;
 

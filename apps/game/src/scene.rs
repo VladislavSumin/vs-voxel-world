@@ -1,6 +1,7 @@
+use crate::meshing;
 use bevy::prelude::{
-    Assets, Color, Commands, Cuboid, DirectionalLight, GlobalAmbientLight, Mesh, Mesh3d,
-    MeshMaterial3d, ResMut, StandardMaterial, Transform, Vec3,
+    Assets, Color, Commands, DirectionalLight, GlobalAmbientLight, Mesh, Mesh3d, MeshMaterial3d,
+    ResMut, StandardMaterial, Transform, Vec3,
 };
 
 pub(super) fn spawn_cube(
@@ -9,14 +10,12 @@ pub(super) fn spawn_cube(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     commands.spawn((
-        Mesh3d(meshes.add(Cuboid::from_length(1.0))),
+        Mesh3d(meshes.add(meshing::unit_cube())),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb_u8(0x34, 0xD3, 0x99),
             perceptual_roughness: 0.8,
             ..Default::default()
         })),
-        // Совмещаем центр Cuboid с центром ячейки (0, 0, 0).
-        Transform::from_translation(Vec3::splat(0.5)),
     ));
 }
 
