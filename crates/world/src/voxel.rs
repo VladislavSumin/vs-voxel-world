@@ -1,5 +1,8 @@
 const BITS_PER_AXIS: u8 = 2;
-const VOXELS_PER_AXIS: u8 = 1 << BITS_PER_AXIS;
+
+/// Число вокселей вдоль ребра метровой ячейки.
+pub const VOXELS_PER_AXIS: u8 = 1 << BITS_PER_AXIS;
+
 const AXIS_MASK: u8 = VOXELS_PER_AXIS - 1;
 const Z_SHIFT: u8 = BITS_PER_AXIS;
 const Y_SHIFT: u8 = 2 * BITS_PER_AXIS;
@@ -83,6 +86,22 @@ impl VoxelMask {
     pub const fn count_filled(self) -> u32 {
         self.0.count_ones()
     }
+
+    /// Возвращает занятые позиции по возрастанию индекса бита (X, затем Z, затем Y).
+    /// Итератор работает с копией маски и пропускает свободные воксели.
+    pub fn iter_filled(self) -> impl Iterator<Item = LocalVoxelPos> {
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+
+            let index = bits.trailing_zeros() as u8;
+            // Сбрасываем только младший установленный бит.
+            bits &= bits - 1;
+            Some(LocalVoxelPos(index))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -125,9 +144,30 @@ mod tests {
         assert!(VoxelMask::EMPTY.is_empty());
         assert!(!VoxelMask::EMPTY.is_full());
         assert_eq!(VoxelMask::EMPTY.count_filled(), 0);
+        assert_eq!(VoxelMask::EMPTY.iter_filled().next(), None);
         assert!(VoxelMask::FULL.is_full());
         assert!(!VoxelMask::FULL.is_empty());
         assert_eq!(VoxelMask::FULL.count_filled(), 64);
+        assert!(VoxelMask::FULL.iter_filled().eq((0..64).map(LocalVoxelPos)));
+    }
+
+    #[test]
+    fn iter_filled_skips_gaps_in_xzy_order() {
+        let positions = [
+            (0, 0, 0),
+            (3, 0, 0),
+            (0, 0, 1),
+            (3, 0, 3),
+            (0, 1, 0),
+            (3, 3, 3),
+        ]
+        .map(|(x, y, z)| LocalVoxelPos::new(x, y, z).unwrap());
+        let mut mask = VoxelMask::EMPTY;
+        for pos in positions {
+            mask.set_filled(pos, true);
+        }
+
+        assert!(mask.iter_filled().eq(positions));
     }
 
     #[test]

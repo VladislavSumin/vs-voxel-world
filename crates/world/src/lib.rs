@@ -10,6 +10,6 @@ mod worlds;
 pub use block::{BlockRegistry, BlockRegistryError, BlockState, BlockType, BlockTypeId};
 pub use chunk::{CHUNK_EDGE, Chunk, LocalBlockPos};
 pub use position::{BlockPos, ChunkPos};
-pub use voxel::{LocalVoxelPos, VoxelMask};
+pub use voxel::{LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};
 pub use world::{ChunkNotLoaded, VoxelWorld};
 pub use worlds::{VoxelWorlds, WorldId};

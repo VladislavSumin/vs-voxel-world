@@ -3,17 +3,28 @@ use bevy::prelude::{
     Assets, Color, Commands, DirectionalLight, GlobalAmbientLight, Mesh, Mesh3d, MeshMaterial3d,
     ResMut, StandardMaterial, Transform, Vec3,
 };
-use vs_world::{BlockRegistry, BlockState, BlockType, Chunk, LocalBlockPos};
+use vs_world::{
+    BlockRegistry, BlockState, BlockType, Chunk, LocalBlockPos, VOXELS_PER_AXIS, VoxelMask,
+};
 
 fn demo_chunk() -> Chunk {
     const STONE: BlockType = BlockType { key: "vs:stone" };
     let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
-    let stone = BlockState::full(registry.id(STONE.key).expect("Missing demo stone block"));
+    let stone = registry.id(STONE.key).expect("Missing demo stone block");
+    let pos = |x, y, z| LocalBlockPos::new(x, y, z).expect("Demo block outside the chunk");
     let mut chunk = Chunk::new();
     for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 0, 1), (1, 1, 0)] {
-        let pos = LocalBlockPos::new(x, y, z).expect("Demo block outside the chunk");
-        chunk.set(pos, Some(stone));
+        chunk.set(pos(x, y, z), Some(BlockState::full(stone)));
     }
+
+    let mut slab = VoxelMask::EMPTY;
+    let mut stairs = VoxelMask::EMPTY;
+    for voxel in VoxelMask::FULL.iter_filled() {
+        slab.set_filled(voxel, voxel.y() < VOXELS_PER_AXIS / 2);
+        stairs.set_filled(voxel, voxel.x() + voxel.y() < VOXELS_PER_AXIS);
+    }
+    chunk.set(pos(1, 0, 1), BlockState::new(stone, slab));
+    chunk.set(pos(0, 1, 1), BlockState::new(stone, stairs));
     chunk
 }
 
