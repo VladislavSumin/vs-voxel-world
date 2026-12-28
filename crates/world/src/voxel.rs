@@ -1,3 +1,5 @@
+use crate::CubeFace;
+
 const BITS_PER_AXIS: u8 = 2;
 
 /// Число вокселей вдоль ребра метровой ячейки.
@@ -35,6 +37,13 @@ impl LocalVoxelPos {
 
     pub const fn z(self) -> u8 {
         (self.0 >> Z_SHIFT) & AXIS_MASK
+    }
+
+    /// Возвращает позицию соседнего вокселя через грань `face`.
+    /// При выходе за пределы блока возвращает `None`.
+    pub fn neighbor(self, face: CubeFace) -> Option<Self> {
+        let [x, y, z] = face.step_from(self.x(), self.y(), self.z())?;
+        Self::new(x, y, z)
     }
 
     const fn index(self) -> u8 {

@@ -3,76 +3,45 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::{Mesh, Vec3},
 };
-use vs_world::{Chunk, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};
+use vs_world::{Chunk, CubeFace, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};
 
 const VOXEL_SIZE: f32 = 1.0 / VOXELS_PER_AXIS as f32;
 
-/// Грань единичного куба. Шаг к соседу направлен вдоль внешней нормали `u × v`.
-struct Face {
+/// Начальный угол и единичные рёбра грани в порядке обхода вершин.
+struct FaceGeometry {
     p: Vec3,
     u: Vec3,
     v: Vec3,
-    step: [i8; 3],
 }
 
-impl Face {
-    const fn new(p: Vec3, u: Vec3, v: Vec3, step: [i8; 3]) -> Self {
-        Self { p, u, v, step }
-    }
-
-    /// Смещает координаты на шаг к соседу. Границы сетки проверяет конструктор позиции.
-    fn step_from(&self, x: u8, y: u8, z: u8) -> Option<[u8; 3]> {
-        let [dx, dy, dz] = self.step;
-        Some([
-            x.checked_add_signed(dx)?,
-            y.checked_add_signed(dy)?,
-            z.checked_add_signed(dz)?,
-        ])
-    }
-
-    /// Возвращает `None`, если соседний воксель лежит за пределами блока.
-    fn neighbor_voxel(&self, pos: LocalVoxelPos) -> Option<LocalVoxelPos> {
-        let [x, y, z] = self.step_from(pos.x(), pos.y(), pos.z())?;
-        LocalVoxelPos::new(x, y, z)
-    }
-
-    /// Возвращает `None`, если соседний блок лежит за пределами чанка.
-    fn neighbor_block(&self, pos: LocalBlockPos) -> Option<LocalBlockPos> {
-        let [x, y, z] = self.step_from(pos.x(), pos.y(), pos.z())?;
-        LocalBlockPos::new(x, y, z)
-    }
-
-    /// Переводит координаты участка грани в позицию вокселя на краю ячейки.
-    /// На встречных гранях оси маски совпадают, хотя порядок рёбер зависит от нормали.
-    fn boundary_voxel(&self, a: u8, b: u8) -> LocalVoxelPos {
-        const LAST: u8 = VOXELS_PER_AXIS - 1;
-        match self.step {
-            [1, 0, 0] => LocalVoxelPos::new(LAST, b, a),
-            [-1, 0, 0] => LocalVoxelPos::new(0, b, a),
-            [0, 1, 0] => LocalVoxelPos::new(a, LAST, b),
-            [0, -1, 0] => LocalVoxelPos::new(a, 0, b),
-            [0, 0, 1] => LocalVoxelPos::new(a, b, LAST),
-            [0, 0, -1] => LocalVoxelPos::new(a, b, 0),
-            _ => unreachable!("Invalid face direction"),
-        }
-        .expect("Face coordinates outside the voxel grid")
+impl From<CubeFace> for FaceGeometry {
+    fn from(face: CubeFace) -> Self {
+        let (p, u, v) = match face {
+            CubeFace::PosX => (Vec3::X, Vec3::Y, Vec3::Z),
+            CubeFace::NegX => (Vec3::ZERO, Vec3::Z, Vec3::Y),
+            CubeFace::PosY => (Vec3::Y, Vec3::Z, Vec3::X),
+            CubeFace::NegY => (Vec3::ZERO, Vec3::X, Vec3::Z),
+            CubeFace::PosZ => (Vec3::Z, Vec3::X, Vec3::Y),
+            CubeFace::NegZ => (Vec3::ZERO, Vec3::Y, Vec3::X),
+        };
+        Self { p, u, v }
     }
 }
 
-const FACE_PAIRS: [[Face; 2]; 3] = [
-    [
-        Face::new(Vec3::X, Vec3::Y, Vec3::Z, [1, 0, 0]),
-        Face::new(Vec3::ZERO, Vec3::Z, Vec3::Y, [-1, 0, 0]),
-    ],
-    [
-        Face::new(Vec3::Y, Vec3::Z, Vec3::X, [0, 1, 0]),
-        Face::new(Vec3::ZERO, Vec3::X, Vec3::Z, [0, -1, 0]),
-    ],
-    [
-        Face::new(Vec3::Z, Vec3::X, Vec3::Y, [0, 0, 1]),
-        Face::new(Vec3::ZERO, Vec3::Y, Vec3::X, [0, 0, -1]),
-    ],
-];
+/// Переводит координаты участка грани в позицию вокселя на краю ячейки.
+/// На встречных гранях оси маски совпадают, хотя порядок рёбер зависит от нормали.
+fn boundary_voxel(face: CubeFace, a: u8, b: u8) -> LocalVoxelPos {
+    const LAST: u8 = VOXELS_PER_AXIS - 1;
+    match face {
+        CubeFace::PosX => LocalVoxelPos::new(LAST, b, a),
+        CubeFace::NegX => LocalVoxelPos::new(0, b, a),
+        CubeFace::PosY => LocalVoxelPos::new(a, LAST, b),
+        CubeFace::NegY => LocalVoxelPos::new(a, 0, b),
+        CubeFace::PosZ => LocalVoxelPos::new(a, b, LAST),
+        CubeFace::NegZ => LocalVoxelPos::new(a, b, 0),
+    }
+    .expect("Face coordinates outside the voxel grid")
+}
 
 /// Один бит на участок грани 25 × 25 см. Индекс бита равен `a + 4 * b`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,18 +54,15 @@ impl FaceMask {
     const FULL: Self = Self(u16::MAX);
 
     /// Берёт только крайний слой вокселей со стороны `face`.
-    fn from_voxels(mask: VoxelMask, face: &Face) -> Self {
+    fn from_voxels(mask: VoxelMask, face: CubeFace) -> Self {
         if mask.is_full() {
             return Self::FULL;
-        }
-        if mask.is_empty() {
-            return Self::EMPTY;
         }
 
         let mut bits = 0;
         for b in 0..VOXELS_PER_AXIS {
             for a in 0..VOXELS_PER_AXIS {
-                if mask.is_filled(face.boundary_voxel(a, b)) {
+                if mask.is_filled(boundary_voxel(face, a, b)) {
                     bits |= 1 << (a + VOXELS_PER_AXIS * b);
                 }
             }
@@ -158,9 +124,8 @@ fn voxel_origin(origin: Vec3, voxel: LocalVoxelPos) -> Vec3 {
 fn mesh_block_interior(data: &mut MeshData, origin: Vec3, mask: VoxelMask) {
     for voxel in mask.iter_filled() {
         let corner = voxel_origin(origin, voxel);
-        for face in FACE_PAIRS.iter().flatten() {
-            let neighbor = face.neighbor_voxel(voxel);
-            if neighbor.is_some_and(|pos| !mask.is_filled(pos)) {
+        for face in CubeFace::ALL {
+            if voxel.neighbor(face).is_some_and(|pos| !mask.is_filled(pos)) {
                 data.push_face(corner, VOXEL_SIZE, face);
             }
         }
@@ -175,34 +140,37 @@ fn mesh_block_boundary(
     origin: Vec3,
     mask: VoxelMask,
 ) {
-    for (face, opposite) in FACE_PAIRS.iter().flat_map(|[a, b]| [(a, b), (b, a)]) {
+    for face in CubeFace::ALL {
         let current = FaceMask::from_voxels(mask, face);
         if current == FaceMask::EMPTY {
             continue;
         }
-        let neighbor = face
-            .neighbor_block(pos)
+        let neighbor = pos
+            .neighbor(face)
             .and_then(|pos| chunk.get(pos))
-            .map_or(VoxelMask::EMPTY, |block| block.mask());
-        let visible = current.visible_against(FaceMask::from_voxels(neighbor, opposite));
+            .map_or(FaceMask::EMPTY, |block| {
+                FaceMask::from_voxels(block.mask(), face.opposite())
+            });
+        let visible = current.visible_against(neighbor);
         if mask.is_full() && visible == FaceMask::FULL {
             data.push_face(origin, 1.0, face);
             continue;
         }
         for (a, b) in visible.iter_filled() {
-            let corner = voxel_origin(origin, face.boundary_voxel(a, b));
+            let corner = voxel_origin(origin, boundary_voxel(face, a, b));
             data.push_face(corner, VOXEL_SIZE, face);
         }
     }
 }
 
 impl MeshData {
-    fn push_face(&mut self, origin: Vec3, size: f32, face: &Face) {
+    fn push_face(&mut self, origin: Vec3, size: f32, face: CubeFace) {
+        let FaceGeometry { p, u, v } = FaceGeometry::from(face);
         // Нормаль вычисляем по единичным рёбрам до масштабирования.
-        let normal = face.u.cross(face.v);
-        let p = origin + face.p * size;
-        let u = face.u * size;
-        let v = face.v * size;
+        let normal = u.cross(v);
+        let p = origin + p * size;
+        let u = u * size;
+        let v = v * size;
         let base = u32::try_from(self.positions.len()).expect("Mesh vertex index exceeds u32");
         let corners = [p, p + u, p + u + v, p + v];
         self.positions

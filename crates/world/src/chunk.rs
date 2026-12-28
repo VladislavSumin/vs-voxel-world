@@ -1,6 +1,6 @@
 mod partial_layer;
 
-use crate::{BlockState, BlockTypeId};
+use crate::{BlockState, BlockTypeId, CubeFace};
 use partial_layer::PartialLayer;
 
 const BITS_PER_AXIS: u8 = 4;
@@ -44,6 +44,13 @@ impl LocalBlockPos {
 
     pub const fn z(self) -> u8 {
         ((self.0 >> Z_SHIFT) & AXIS_MASK) as u8
+    }
+
+    /// Возвращает позицию соседней ячейки через грань `face`.
+    /// При выходе за пределы чанка возвращает `None`.
+    pub fn neighbor(self, face: CubeFace) -> Option<Self> {
+        let [x, y, z] = face.step_from(self.x(), self.y(), self.z())?;
+        Self::new(x, y, z)
     }
 
     /// Индекс ячейки от 0 до 4095 в порядке обхода X, затем Z, затем Y.
