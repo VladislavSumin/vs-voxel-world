@@ -88,6 +88,16 @@ impl Chunk {
         Some(BlockState::full(id))
     }
 
+    /// Возвращает позиции и состояния полных и частичных блоков, пропуская воздух.
+    ///
+    /// Ячейки следуют в порядке возрастания [индекса](LocalBlockPos::index).
+    /// Сначала меняется X, затем Z, затем Y. Полный обход проверяет все 4096 ячеек.
+    pub fn iter_blocks(&self) -> impl Iterator<Item = (LocalBlockPos, BlockState)> {
+        (0..CELLS_PER_CHUNK as u16)
+            .map(LocalBlockPos)
+            .filter_map(move |pos| self.get(pos).map(|block| (pos, block)))
+    }
+
     /// Заменяет содержимое ячейки. Значение `None` очищает её.
     pub fn set(&mut self, pos: LocalBlockPos, block: Option<BlockState>) {
         self.blocks[pos.index()] = block.map(BlockState::block_type);
@@ -162,6 +172,28 @@ mod tests {
         let mut mask = VoxelMask::EMPTY;
         mask.set_filled(LocalVoxelPos::new(x, 0, 0).unwrap(), true);
         BlockState::new(id, mask).unwrap()
+    }
+
+    #[test]
+    fn iter_blocks_skips_air_and_preserves_states_in_xzy_order() {
+        let registry = registry();
+        let stone = registry.id("vs:stone").unwrap();
+        let wood = registry.id("vs:wood").unwrap();
+        let pos = |x, y, z| LocalBlockPos::new(x, y, z).unwrap();
+        let expected = [
+            (pos(0, 0, 0), BlockState::full(stone)),
+            (pos(15, 0, 0), single_voxel(wood, 1)),
+            (pos(0, 0, 1), BlockState::full(wood)),
+            (pos(15, 0, 15), single_voxel(stone, 3)),
+            (pos(0, 1, 0), single_voxel(wood, 0)),
+            (pos(15, 15, 15), single_voxel(stone, 2)),
+        ];
+        let mut chunk = Chunk::new();
+        for &(pos, block) in expected.iter().rev() {
+            chunk.set(pos, Some(block));
+        }
+
+        assert_eq!(chunk.iter_blocks().collect::<Vec<_>>(), expected);
     }
 
     #[test]
