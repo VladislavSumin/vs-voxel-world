@@ -3,7 +3,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::{Mesh, Vec3},
 };
-use vs_world::{Chunk, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS};
+use vs_world::{Chunk, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};
 
 const VOXEL_SIZE: f32 = 1.0 / VOXELS_PER_AXIS as f32;
 
@@ -41,16 +41,86 @@ impl Face {
         let [x, y, z] = self.step_from(pos.x(), pos.y(), pos.z())?;
         LocalBlockPos::new(x, y, z)
     }
+
+    /// Переводит координаты участка грани в позицию вокселя на краю ячейки.
+    /// На встречных гранях оси маски совпадают, хотя порядок рёбер зависит от нормали.
+    fn boundary_voxel(&self, a: u8, b: u8) -> LocalVoxelPos {
+        const LAST: u8 = VOXELS_PER_AXIS - 1;
+        match self.step {
+            [1, 0, 0] => LocalVoxelPos::new(LAST, b, a),
+            [-1, 0, 0] => LocalVoxelPos::new(0, b, a),
+            [0, 1, 0] => LocalVoxelPos::new(a, LAST, b),
+            [0, -1, 0] => LocalVoxelPos::new(a, 0, b),
+            [0, 0, 1] => LocalVoxelPos::new(a, b, LAST),
+            [0, 0, -1] => LocalVoxelPos::new(a, b, 0),
+            _ => unreachable!("Invalid face direction"),
+        }
+        .expect("Face coordinates outside the voxel grid")
+    }
 }
 
-const FACES: [Face; 6] = [
-    Face::new(Vec3::X, Vec3::Y, Vec3::Z, [1, 0, 0]),
-    Face::new(Vec3::ZERO, Vec3::Z, Vec3::Y, [-1, 0, 0]),
-    Face::new(Vec3::Y, Vec3::Z, Vec3::X, [0, 1, 0]),
-    Face::new(Vec3::ZERO, Vec3::X, Vec3::Z, [0, -1, 0]),
-    Face::new(Vec3::Z, Vec3::X, Vec3::Y, [0, 0, 1]),
-    Face::new(Vec3::ZERO, Vec3::Y, Vec3::X, [0, 0, -1]),
+const FACE_PAIRS: [[Face; 2]; 3] = [
+    [
+        Face::new(Vec3::X, Vec3::Y, Vec3::Z, [1, 0, 0]),
+        Face::new(Vec3::ZERO, Vec3::Z, Vec3::Y, [-1, 0, 0]),
+    ],
+    [
+        Face::new(Vec3::Y, Vec3::Z, Vec3::X, [0, 1, 0]),
+        Face::new(Vec3::ZERO, Vec3::X, Vec3::Z, [0, -1, 0]),
+    ],
+    [
+        Face::new(Vec3::Z, Vec3::X, Vec3::Y, [0, 0, 1]),
+        Face::new(Vec3::ZERO, Vec3::Y, Vec3::X, [0, 0, -1]),
+    ],
 ];
+
+/// Один бит на участок грани 25 × 25 см. Индекс бита равен `a + 4 * b`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FaceMask(u16);
+
+const _: () = assert!((VOXELS_PER_AXIS as u32).pow(2) == u16::BITS);
+
+impl FaceMask {
+    const EMPTY: Self = Self(0);
+    const FULL: Self = Self(u16::MAX);
+
+    /// Берёт только крайний слой вокселей со стороны `face`.
+    fn from_voxels(mask: VoxelMask, face: &Face) -> Self {
+        if mask.is_full() {
+            return Self::FULL;
+        }
+        if mask.is_empty() {
+            return Self::EMPTY;
+        }
+
+        let mut bits = 0;
+        for b in 0..VOXELS_PER_AXIS {
+            for a in 0..VOXELS_PER_AXIS {
+                if mask.is_filled(face.boundary_voxel(a, b)) {
+                    bits |= 1 << (a + VOXELS_PER_AXIS * b);
+                }
+            }
+        }
+        Self(bits)
+    }
+
+    fn visible_against(self, neighbor: Self) -> Self {
+        Self(self.0 & !neighbor.0)
+    }
+
+    /// Возвращает координаты участков `(a, b)` по возрастанию номера бита.
+    fn iter_filled(self) -> impl Iterator<Item = (u8, u8)> {
+        let mut bits = self.0;
+        std::iter::from_fn(move || {
+            if bits == 0 {
+                return None;
+            }
+            let index = bits.trailing_zeros() as u8;
+            bits &= bits - 1;
+            Some((index % VOXELS_PER_AXIS, index / VOXELS_PER_AXIS))
+        })
+    }
+}
 
 /// Каждый индекс выбирает позицию и нормаль одной вершины.
 #[derive(Default)]
@@ -61,40 +131,69 @@ pub(super) struct MeshData {
 }
 
 /// Строит общий меш в локальных координатах чанка. Если граней нет, возвращает `None`.
-/// Пока считаем все блоки непрозрачными и сохраняем грани на стыках с частичными блоками.
+/// Пока считаем все блоки непрозрачными и сохраняем поверхности на границе чанка.
 pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
     let mut data = MeshData::default();
     for (pos, block) in chunk.iter_blocks() {
         let origin = Vec3::new(f32::from(pos.x()), f32::from(pos.y()), f32::from(pos.z()));
         let mask = block.mask();
-        if mask.is_full() {
-            for face in &FACES {
-                let neighbor = face.neighbor_block(pos).and_then(|pos| chunk.get(pos));
-                if neighbor.is_some_and(|block| block.mask().is_full()) {
-                    continue;
-                }
-                data.push_face(origin, 1.0, face);
-            }
-            continue;
+        if !mask.is_full() {
+            mesh_block_interior(&mut data, origin, mask);
         }
+        mesh_block_boundary(&mut data, chunk, pos, origin, mask);
+    }
+    (!data.indices.is_empty()).then_some(data)
+}
 
-        for voxel in mask.iter_filled() {
-            let offset = Vec3::new(
-                f32::from(voxel.x()),
-                f32::from(voxel.y()),
-                f32::from(voxel.z()),
-            ) * VOXEL_SIZE;
-            let voxel_origin = origin + offset;
-            for face in &FACES {
-                let neighbor = face.neighbor_voxel(voxel);
-                if neighbor.is_some_and(|pos| mask.is_filled(pos)) {
-                    continue;
-                }
-                data.push_face(voxel_origin, VOXEL_SIZE, face);
+fn voxel_origin(origin: Vec3, voxel: LocalVoxelPos) -> Vec3 {
+    let offset = Vec3::new(
+        f32::from(voxel.x()),
+        f32::from(voxel.y()),
+        f32::from(voxel.z()),
+    );
+    origin + offset * VOXEL_SIZE
+}
+
+/// Внутри ячейки строим грани между занятым вокселем и свободным.
+fn mesh_block_interior(data: &mut MeshData, origin: Vec3, mask: VoxelMask) {
+    for voxel in mask.iter_filled() {
+        let corner = voxel_origin(origin, voxel);
+        for face in FACE_PAIRS.iter().flatten() {
+            let neighbor = face.neighbor_voxel(voxel);
+            if neighbor.is_some_and(|pos| !mask.is_filled(pos)) {
+                data.push_face(corner, VOXEL_SIZE, face);
             }
         }
     }
-    (!data.indices.is_empty()).then_some(data)
+}
+
+/// На границе ячейки сравниваем два прилегающих к ней слоя вокселей.
+fn mesh_block_boundary(
+    data: &mut MeshData,
+    chunk: &Chunk,
+    pos: LocalBlockPos,
+    origin: Vec3,
+    mask: VoxelMask,
+) {
+    for (face, opposite) in FACE_PAIRS.iter().flat_map(|[a, b]| [(a, b), (b, a)]) {
+        let current = FaceMask::from_voxels(mask, face);
+        if current == FaceMask::EMPTY {
+            continue;
+        }
+        let neighbor = face
+            .neighbor_block(pos)
+            .and_then(|pos| chunk.get(pos))
+            .map_or(VoxelMask::EMPTY, |block| block.mask());
+        let visible = current.visible_against(FaceMask::from_voxels(neighbor, opposite));
+        if mask.is_full() && visible == FaceMask::FULL {
+            data.push_face(origin, 1.0, face);
+            continue;
+        }
+        for (a, b) in visible.iter_filled() {
+            let corner = voxel_origin(origin, face.boundary_voxel(a, b));
+            data.push_face(corner, VOXEL_SIZE, face);
+        }
+    }
 }
 
 impl MeshData {
@@ -179,20 +278,95 @@ mod tests {
         }
     }
 
+    fn adjacent_blocks(axis: usize, lower: VoxelMask, upper: VoxelMask) -> Mesh {
+        let registry = registry();
+        let stone = registry.id("vs:stone").unwrap();
+        let wood = registry.id("vs:wood").unwrap();
+        let mut neighbor = [0, 0, 0];
+        neighbor[axis] = 1;
+        let [x, y, z] = neighbor;
+        let mut chunk = Chunk::new();
+        chunk.set(
+            LocalBlockPos::new(0, 0, 0).unwrap(),
+            BlockState::new(stone, lower),
+        );
+        chunk.set(
+            LocalBlockPos::new(x, y, z).unwrap(),
+            BlockState::new(wood, upper),
+        );
+        Mesh::from(opaque_chunk(&chunk).unwrap())
+    }
+
     #[test]
     fn adjacent_full_blocks_of_different_types_omit_both_shared_faces() {
-        let registry = registry();
-        let stone = BlockState::full(registry.id("vs:stone").unwrap());
-        let wood = BlockState::full(registry.id("vs:wood").unwrap());
         for axis in 0..3 {
-            let mut neighbor = [1, 1, 1];
-            neighbor[axis] = 2;
-            let [x, y, z] = neighbor;
-            let mut chunk = Chunk::new();
-            chunk.set(LocalBlockPos::new(1, 1, 1).unwrap(), Some(stone));
-            chunk.set(LocalBlockPos::new(x, y, z).unwrap(), Some(wood));
-            let mesh = Mesh::from(opaque_chunk(&chunk).unwrap());
-            assert_adjacent_cubes(&mesh, axis, 2.0);
+            let mesh = adjacent_blocks(axis, VoxelMask::FULL, VoxelMask::FULL);
+            assert_adjacent_cubes(&mesh, axis, 1.0);
+        }
+    }
+
+    fn shared_triangles(mesh: &Mesh, axis: usize) -> impl Iterator<Item = [Vec3; 3]> {
+        mesh.triangles()
+            .unwrap()
+            .map(|triangle| triangle.vertices)
+            .filter(move |vertices| vertices.iter().all(|p| p[axis] == 1.0))
+    }
+
+    #[test]
+    fn slab_hides_half_a_side_and_the_entire_top_of_a_full_block() {
+        let mut slab = VoxelMask::EMPTY;
+        for pos in VoxelMask::FULL.iter_filled() {
+            slab.set_filled(pos, pos.y() < 2);
+        }
+
+        let beside = adjacent_blocks(0, VoxelMask::FULL, slab);
+        let mut area = 0.0;
+        for [a, b, c] in shared_triangles(&beside, 0) {
+            assert!([a, b, c].iter().all(|p| p.y >= 0.5));
+            let cross = (b - a).cross(c - a);
+            assert!(cross.x > 0.0);
+            area += cross.x * 0.5;
+        }
+        assert_eq!(area, 0.5);
+
+        let above = adjacent_blocks(1, VoxelMask::FULL, slab);
+        assert!(shared_triangles(&above, 1).next().is_none());
+    }
+
+    #[test]
+    fn asymmetric_neighbors_keep_only_exposed_patches_in_both_directions() {
+        for axis in 0..3 {
+            // Поворачиваем одну и ту же пару блоков вдоль X, Y и Z.
+            let voxel = |layer, u, v| {
+                let mut coords = [layer, u, v];
+                coords.rotate_right(axis);
+                let [x, y, z] = coords;
+                LocalVoxelPos::new(x, y, z).unwrap()
+            };
+            let mut lower = VoxelMask::EMPTY;
+            let mut upper = VoxelMask::EMPTY;
+            lower.set_filled(voxel(3, 1, 2), true);
+            upper.set_filled(voxel(0, 1, 2), true);
+            lower.set_filled(voxel(3, 0, 1), true);
+            upper.set_filled(voxel(0, 3, 2), true);
+
+            let mesh = adjacent_blocks(axis, lower, upper);
+            let mut counts = [0; 2];
+            for [a, b, c] in shared_triangles(&mesh, axis) {
+                let center = (a.min(b).min(c) + a.max(b).max(c)) * 0.5;
+                let mut coords = center.to_array();
+                coords.rotate_left(axis);
+                let normal = (b - a).cross(c - a) * 16.0;
+                if normal == Vec3::AXES[axis] {
+                    assert_eq!(coords, [1.0, 0.125, 0.375]);
+                    counts[0] += 1;
+                } else {
+                    assert_eq!(normal, -Vec3::AXES[axis]);
+                    assert_eq!(coords, [1.0, 0.875, 0.625]);
+                    counts[1] += 1;
+                }
+            }
+            assert_eq!(counts, [2, 2], "Axis {axis}");
         }
     }
 
