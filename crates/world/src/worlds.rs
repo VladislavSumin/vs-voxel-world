@@ -91,7 +91,9 @@ impl VoxelWorlds {
 #[cfg(test)]
 mod tests {
     use super::{VoxelWorlds, WorldId};
-    use crate::{BlockPos, BlockRegistry, BlockState, BlockType, Chunk, ChunkPos, VoxelWorld};
+    use crate::{
+        BlockPos, BlockRegistry, BlockState, BlockType, Chunk, ChunkNotLoaded, ChunkPos, VoxelWorld,
+    };
 
     fn world_with_chunk(pos: ChunkPos) -> VoxelWorld {
         let mut world = VoxelWorld::new();
@@ -100,25 +102,52 @@ mod tests {
     }
 
     #[test]
-    fn editing_and_removing_a_world_preserves_the_same_chunk_in_another_world() {
-        let registry = BlockRegistry::new(vec![BlockType { key: "vs:stone" }]).unwrap();
+    fn edits_and_chunk_unloads_are_isolated_between_worlds() {
+        let registry = BlockRegistry::new(vec![
+            BlockType { key: "vs:stone" },
+            BlockType { key: "vs:wood" },
+        ])
+        .unwrap();
+        let wood = BlockState::full(registry.id("vs:wood").unwrap());
         let stone = BlockState::full(registry.id("vs:stone").unwrap());
-        let (pos, cell) = BlockPos::new(0, 128, 0).split();
+        let pos = BlockPos::new(0, 128, 0);
+        let (chunk_pos, _) = pos.split();
         let earth_id = WorldId::new(1).unwrap();
         let moon_id = WorldId::new(2).unwrap();
         let mut worlds = VoxelWorlds::new();
-        assert!(worlds.try_insert(earth_id, world_with_chunk(pos)).is_ok());
-        assert!(worlds.try_insert(moon_id, world_with_chunk(pos)).is_ok());
+        for id in [earth_id, moon_id] {
+            assert!(worlds.try_insert(id, world_with_chunk(chunk_pos)).is_ok());
+        }
+
+        let read_both = |worlds: &VoxelWorlds| {
+            let earth = worlds.get(earth_id).unwrap();
+            let moon = worlds.get(moon_id).unwrap();
+            (earth.get_block(pos), moon.get_block(pos))
+        };
+        assert_eq!(read_both(&worlds), (Ok(None), Ok(None)));
+
+        let earth = worlds.get_mut(earth_id).unwrap();
+        earth.set_block(pos, Some(wood)).unwrap();
+        assert_eq!(read_both(&worlds), (Ok(Some(wood)), Ok(None)));
 
         let moon = worlds.get_mut(moon_id).unwrap();
-        moon.get_chunk_mut(pos).unwrap().set(cell, Some(stone));
+        moon.set_block(pos, Some(stone)).unwrap();
+        assert_eq!(read_both(&worlds), (Ok(Some(wood)), Ok(Some(stone))));
+
+        let moon = worlds.get_mut(moon_id).unwrap();
+        let chunk = moon.remove_chunk(chunk_pos).unwrap();
+        let missing = ChunkNotLoaded { pos: chunk_pos };
+        assert_eq!(read_both(&worlds), (Ok(Some(wood)), Err(missing)));
+
+        let moon = worlds.get_mut(moon_id).unwrap();
+        assert!(moon.try_insert_chunk(chunk_pos, chunk).is_ok());
+        assert_eq!(read_both(&worlds), (Ok(Some(wood)), Ok(Some(stone))));
+
         let removed = worlds.remove(moon_id).unwrap();
-        assert_eq!(removed.get_chunk(pos).unwrap().get(cell), Some(stone));
+        assert_eq!(removed.get_block(pos), Ok(Some(stone)));
         assert!(worlds.get(moon_id).is_none());
         assert!(worlds.get_mut(moon_id).is_none());
-
-        let earth = worlds.get(earth_id).unwrap();
-        assert_eq!(earth.get_chunk(pos).unwrap().get(cell), None);
+        assert_eq!(worlds.get(earth_id).unwrap().get_block(pos), Ok(Some(wood)));
     }
 
     #[test]

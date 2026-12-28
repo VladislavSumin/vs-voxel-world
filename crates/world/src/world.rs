@@ -168,28 +168,44 @@ mod tests {
     }
 
     #[test]
-    fn global_edits_target_the_local_cell_and_preserve_its_neighbor() {
+    fn global_edits_preserve_neighbors_within_and_across_chunks() {
         let (stone, wood) = blocks();
-        let mut mask = VoxelMask::EMPTY;
-        mask.set_filled(LocalVoxelPos::new(3, 1, 2).unwrap(), true);
-        let partial = BlockState::new(stone.block_type(), mask).unwrap();
-        let pos = BlockPos::new(-1, 133, 19);
-        let chunk_pos = ChunkPos::new(-1, 8, 1).unwrap();
-        let local = LocalBlockPos::new(15, 5, 3).unwrap();
+        let single_voxel = |id, x| {
+            let mut mask = VoxelMask::EMPTY;
+            mask.set_filled(LocalVoxelPos::new(x, 1, 2).unwrap(), true);
+            BlockState::new(id, mask).unwrap()
+        };
+        // Воксели соприкасаются на общей грани чанков при X = 0.
+        let left = single_voxel(stone.block_type(), 3);
+        let right = single_voxel(wood.block_type(), 0);
+        let left_pos = BlockPos::new(-1, 133, 19);
+        let right_pos = BlockPos::new(0, 133, 19);
+        let left_chunk = ChunkPos::new(-1, 8, 1).unwrap();
+        let right_chunk = ChunkPos::new(0, 8, 1).unwrap();
+
         let mut chunk = Chunk::new();
         chunk.set(LocalBlockPos::new(14, 5, 3).unwrap(), Some(wood));
         let mut world = VoxelWorld::new();
-        assert!(world.try_insert_chunk(chunk_pos, chunk).is_ok());
+        assert!(world.try_insert_chunk(left_chunk, chunk).is_ok());
+        assert!(world.try_insert_chunk(right_chunk, Chunk::new()).is_ok());
 
-        world.set_block(pos, Some(partial)).unwrap();
+        world.set_block(left_pos, Some(left)).unwrap();
+        world.set_block(right_pos, Some(right)).unwrap();
+        let left_local = LocalBlockPos::new(15, 5, 3).unwrap();
+        let right_local = LocalBlockPos::new(0, 5, 3).unwrap();
         assert_eq!(
-            world.get_chunk(chunk_pos).unwrap().get(local),
-            Some(partial)
+            world.get_chunk(left_chunk).unwrap().get(left_local),
+            Some(left)
         );
-        assert_eq!(world.get_block(pos), Ok(Some(partial)));
+        assert_eq!(
+            world.get_chunk(right_chunk).unwrap().get(right_local),
+            Some(right)
+        );
+        assert_eq!(world.get_block(left_pos), Ok(Some(left)));
 
-        world.set_block(pos, None).unwrap();
-        assert_eq!(world.get_block(pos), Ok(None));
+        world.set_block(left_pos, None).unwrap();
+        assert_eq!(world.get_block(left_pos), Ok(None));
+        assert_eq!(world.get_block(right_pos), Ok(Some(right)));
         assert_eq!(world.get_block(BlockPos::new(-2, 133, 19)), Ok(Some(wood)));
     }
 
