@@ -23,6 +23,16 @@ const Y_SHIFT: u8 = 2 * BITS_PER_AXIS;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LocalBlockPos(u16);
 
+/// Локальная позиция соседней ячейки после шага через грань блока.
+/// Наличие данных соседнего чанка проверяет вызывающий код.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockNeighbor {
+    /// Ячейка осталась в исходном чанке.
+    SameChunk(LocalBlockPos),
+    /// Ячейка находится в соседнем чанке по направлению шага.
+    AdjacentChunk(LocalBlockPos),
+}
+
 impl LocalBlockPos {
     /// Возвращает `None`, если хотя бы одна координата выходит за пределы 0..=15.
     pub const fn new(x: u8, y: u8, z: u8) -> Option<Self> {
@@ -46,11 +56,34 @@ impl LocalBlockPos {
         ((self.0 >> Z_SHIFT) & AXIS_MASK) as u8
     }
 
-    /// Возвращает позицию соседней ячейки через грань `face`.
-    /// При выходе за пределы чанка возвращает `None`.
-    pub fn neighbor(self, face: CubeFace) -> Option<Self> {
-        let [x, y, z] = face.step_from(self.x(), self.y(), self.z())?;
-        Self::new(x, y, z)
+    /// Делает шаг через грань `face` и возвращает позицию в координатах целевого чанка.
+    /// Например, при шаге по +X из `(15, 2, 7)` попадаем в `(0, 2, 7)` соседнего чанка.
+    pub fn neighbor(self, face: CubeFace) -> BlockNeighbor {
+        let next = face
+            .step_from(self.x(), self.y(), self.z())
+            .and_then(|[x, y, z]| Self::new(x, y, z));
+        match next {
+            Some(pos) => BlockNeighbor::SameChunk(pos),
+            None => BlockNeighbor::AdjacentChunk(self.project_onto_face(face.opposite())),
+        }
+    }
+
+    /// Проецирует ячейку на грань чанка, сохраняя две другие координаты.
+    const fn project_onto_face(self, face: CubeFace) -> Self {
+        const X_MASK: u16 = AXIS_MASK;
+        const Y_MASK: u16 = AXIS_MASK << Y_SHIFT;
+        const Z_MASK: u16 = AXIS_MASK << Z_SHIFT;
+
+        // У выбранной координаты на отрицательной грани все биты равны нулю,
+        // на положительной — единице (CHUNK_EDGE - 1).
+        Self(match face {
+            CubeFace::PosX => self.0 | X_MASK,
+            CubeFace::NegX => self.0 & !X_MASK,
+            CubeFace::PosY => self.0 | Y_MASK,
+            CubeFace::NegY => self.0 & !Y_MASK,
+            CubeFace::PosZ => self.0 | Z_MASK,
+            CubeFace::NegZ => self.0 & !Z_MASK,
+        })
     }
 
     /// Индекс ячейки от 0 до 4095 в порядке обхода X, затем Z, затем Y.

@@ -59,28 +59,32 @@ impl CubeFace {
 #[cfg(test)]
 mod tests {
     use super::CubeFace::{NegX, NegY, NegZ, PosX, PosY, PosZ};
+    use crate::BlockNeighbor::{AdjacentChunk, SameChunk};
     use crate::{LocalBlockPos, LocalVoxelPos};
 
     #[test]
-    fn local_neighbors_stop_at_each_grid_boundary() {
+    fn local_neighbors_distinguish_block_and_chunk_boundaries() {
         // Вдали от рёбер только шаг через выбранную грань выводит за границу сетки.
-        for (face, [vx, vy, vz], [bx, by, bz]) in [
-            (PosX, [3, 1, 2], [15, 1, 2]),
-            (NegX, [0, 1, 2], [0, 1, 2]),
-            (PosY, [2, 3, 1], [2, 15, 1]),
-            (NegY, [2, 0, 1], [2, 0, 1]),
-            (PosZ, [1, 2, 3], [1, 2, 15]),
-            (NegZ, [1, 2, 0], [1, 2, 0]),
+        for (face, [vx, vy, vz], [bx, by, bz], [nx, ny, nz]) in [
+            (PosX, [3, 1, 2], [15, 1, 2], [0, 1, 2]),
+            (NegX, [0, 1, 2], [0, 1, 2], [15, 1, 2]),
+            (PosY, [2, 3, 1], [2, 15, 1], [2, 0, 1]),
+            (NegY, [2, 0, 1], [2, 0, 1], [2, 15, 1]),
+            (PosZ, [1, 2, 3], [1, 2, 15], [1, 2, 0]),
+            (NegZ, [1, 2, 0], [1, 2, 0], [1, 2, 15]),
         ] {
             let voxel = LocalVoxelPos::new(vx, vy, vz).unwrap();
             let block = LocalBlockPos::new(bx, by, bz).unwrap();
+            let across = LocalBlockPos::new(nx, ny, nz).unwrap();
             assert_eq!(voxel.neighbor(face), None);
-            assert_eq!(block.neighbor(face), None);
+            assert_eq!(block.neighbor(face), AdjacentChunk(across));
 
             let inner_voxel = voxel.neighbor(face.opposite()).unwrap();
-            let inner_block = block.neighbor(face.opposite()).unwrap();
+            let SameChunk(inner_block) = block.neighbor(face.opposite()) else {
+                panic!("Expected a neighbor inside the chunk");
+            };
             assert_eq!(inner_voxel.neighbor(face), Some(voxel));
-            assert_eq!(inner_block.neighbor(face), Some(block));
+            assert_eq!(inner_block.neighbor(face), SameChunk(block));
         }
     }
 }

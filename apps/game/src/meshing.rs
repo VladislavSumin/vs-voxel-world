@@ -1,18 +1,22 @@
 mod face_mask;
 mod mesh_data;
+mod neighbors;
 #[cfg(test)]
 mod tests;
 
 use bevy::prelude::Vec3;
 use face_mask::{FaceMask, boundary_voxel};
 pub(super) use mesh_data::MeshData;
-use vs_world::{Chunk, CubeFace, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};
+pub(super) use neighbors::ChunkNeighbors;
+use vs_world::{
+    BlockNeighbor, Chunk, CubeFace, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask,
+};
 
 const VOXEL_SIZE: f32 = 1.0 / VOXELS_PER_AXIS as f32;
 
 /// Строит общий меш в локальных координатах чанка. Если граней нет, возвращает `None`.
-/// Пока считаем все блоки непрозрачными и сохраняем поверхности на границе чанка.
-pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
+/// Все блоки считаем непрозрачными. Грани со стороны незагруженных соседей пропускаем.
+pub(super) fn opaque_chunk(chunk: &Chunk, neighbors: &ChunkNeighbors<'_>) -> Option<MeshData> {
     let mut data = MeshData::default();
     for (pos, block) in chunk.iter_blocks() {
         let origin = Vec3::new(f32::from(pos.x()), f32::from(pos.y()), f32::from(pos.z()));
@@ -20,7 +24,7 @@ pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
         if !mask.is_full() {
             mesh_block_interior(&mut data, origin, mask);
         }
-        mesh_block_boundary(&mut data, chunk, pos, origin, mask);
+        mesh_block_boundary(&mut data, chunk, neighbors, pos, origin, mask);
     }
     (!data.is_empty()).then_some(data)
 }
@@ -41,6 +45,7 @@ fn mesh_block_interior(data: &mut MeshData, origin: Vec3, mask: VoxelMask) {
 fn mesh_block_boundary(
     data: &mut MeshData,
     chunk: &Chunk,
+    neighbors: &ChunkNeighbors<'_>,
     pos: LocalBlockPos,
     origin: Vec3,
     mask: VoxelMask,
@@ -50,12 +55,9 @@ fn mesh_block_boundary(
         if current == FaceMask::EMPTY {
             continue;
         }
-        let neighbor = pos
-            .neighbor(face)
-            .and_then(|pos| chunk.get(pos))
-            .map_or(FaceMask::EMPTY, |block| {
-                FaceMask::from_voxels(block.mask(), face.opposite())
-            });
+        let Some(neighbor) = neighbor_face_mask(chunk, neighbors, pos, face) else {
+            continue;
+        };
         let visible = current.visible_against(neighbor);
         if mask.is_full() && visible == FaceMask::FULL {
             data.push_face(origin, 1.0, face);
@@ -66,6 +68,23 @@ fn mesh_block_boundary(
             data.push_face(corner, VOXEL_SIZE, face);
         }
     }
+}
+
+/// Возвращает маску встречной стороны. Для воздуха она пустая,
+/// а при отсутствии данных соседнего чанка возвращаем `None`.
+fn neighbor_face_mask(
+    chunk: &Chunk,
+    neighbors: &ChunkNeighbors<'_>,
+    pos: LocalBlockPos,
+    face: CubeFace,
+) -> Option<FaceMask> {
+    let block = match pos.neighbor(face) {
+        BlockNeighbor::SameChunk(next) => chunk.get(next),
+        BlockNeighbor::AdjacentChunk(next) => neighbors.get(face)?.get(next),
+    };
+    Some(block.map_or(FaceMask::EMPTY, |block| {
+        FaceMask::from_voxels(block.mask(), face.opposite())
+    }))
 }
 
 fn voxel_origin(origin: Vec3, voxel: LocalVoxelPos) -> Vec3 {

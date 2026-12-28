@@ -11,7 +11,7 @@ mod worlds;
 
 pub use bits::iter_set_bits;
 pub use block::{BlockRegistry, BlockRegistryError, BlockState, BlockType, BlockTypeId};
-pub use chunk::{CHUNK_EDGE, Chunk, LocalBlockPos};
+pub use chunk::{BlockNeighbor, CHUNK_EDGE, Chunk, LocalBlockPos};
 pub use face::CubeFace;
 pub use position::{BlockPos, ChunkPos};
 pub use voxel::{LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};

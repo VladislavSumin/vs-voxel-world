@@ -33,7 +33,15 @@ pub(super) fn spawn_demo_chunk(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let Some(data) = meshing::opaque_chunk(&demo_chunk()) else {
+    // Конструкция касается только трёх граней чанка у начала координат.
+    let air = Chunk::new();
+    let neighbors = meshing::ChunkNeighbors {
+        neg_x: Some(&air),
+        neg_y: Some(&air),
+        neg_z: Some(&air),
+        ..Default::default()
+    };
+    let Some(data) = meshing::opaque_chunk(&demo_chunk(), &neighbors) else {
         return;
     };
     commands.spawn((

@@ -1,4 +1,4 @@
-use super::opaque_chunk;
+use super::{ChunkNeighbors, opaque_chunk};
 use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::{Mesh, Vec3},
@@ -18,7 +18,12 @@ fn registry() -> BlockRegistry {
 
 #[test]
 fn empty_chunk_has_no_mesh() {
-    assert!(opaque_chunk(&Chunk::new()).is_none());
+    assert!(opaque_chunk(&Chunk::new(), &ChunkNeighbors::default()).is_none());
+}
+
+fn mesh_in_air(chunk: &Chunk) -> Mesh {
+    let air = Chunk::new();
+    Mesh::from(opaque_chunk(chunk, &ChunkNeighbors::splat(&air)).unwrap())
 }
 
 fn two_voxel_mesh(a: [u8; 3], b: [u8; 3]) -> Mesh {
@@ -32,7 +37,7 @@ fn two_voxel_mesh(a: [u8; 3], b: [u8; 3]) -> Mesh {
         LocalBlockPos::new(0, 0, 0).unwrap(),
         BlockState::new(stone, mask),
     );
-    Mesh::from(opaque_chunk(&chunk).unwrap())
+    mesh_in_air(&chunk)
 }
 
 fn assert_adjacent_cubes(mesh: &Mesh, axis: usize, shared_plane: f32) {
@@ -71,22 +76,61 @@ fn adjacent_blocks(axis: usize, lower: VoxelMask, upper: VoxelMask) -> Mesh {
         LocalBlockPos::new(x, y, z).unwrap(),
         BlockState::new(wood, upper),
     );
-    Mesh::from(opaque_chunk(&chunk).unwrap())
+    mesh_in_air(&chunk)
+}
+
+/// Та же пара блоков на стыке чанков. Разные поперечные координаты
+/// позволяют заметить перестановку осей при переходе через границу.
+fn adjacent_blocks_across_chunks(axis: usize, lower: VoxelMask, upper: VoxelMask) -> Mesh {
+    let registry = registry();
+    let make_chunk = |layer, block| {
+        let mut coords = [2, 7, 11];
+        coords[axis] = layer;
+        let [x, y, z] = coords;
+        let mut chunk = Chunk::new();
+        chunk.set(LocalBlockPos::new(x, y, z).unwrap(), block);
+        (chunk, Vec3::from(coords.map(f32::from)))
+    };
+    let (a, origin_a) = make_chunk(
+        CHUNK_EDGE - 1,
+        BlockState::new(registry.id("vs:stone").unwrap(), lower),
+    );
+    let (b, origin_b) = make_chunk(0, BlockState::new(registry.id("vs:wood").unwrap(), upper));
+
+    let mut neighbors_a = ChunkNeighbors::default();
+    let mut neighbors_b = ChunkNeighbors::default();
+    let (positive, negative) = match axis {
+        0 => (&mut neighbors_a.pos_x, &mut neighbors_b.neg_x),
+        1 => (&mut neighbors_a.pos_y, &mut neighbors_b.neg_y),
+        2 => (&mut neighbors_a.pos_z, &mut neighbors_b.neg_z),
+        _ => unreachable!(),
+    };
+    *positive = Some(&b);
+    *negative = Some(&a);
+
+    // Совмещаем локальные меши в тех же координатах, что и в adjacent_blocks().
+    let mut mesh = Mesh::from(opaque_chunk(&a, &neighbors_a).unwrap()).translated_by(-origin_a);
+    let other = Mesh::from(opaque_chunk(&b, &neighbors_b).unwrap())
+        .translated_by(Vec3::AXES[axis] - origin_b);
+    mesh.merge(&other).unwrap();
+    mesh
 }
 
 #[test]
 fn adjacent_full_blocks_of_different_types_omit_both_shared_faces() {
     for axis in 0..3 {
-        let mesh = adjacent_blocks(axis, VoxelMask::FULL, VoxelMask::FULL);
-        assert_adjacent_cubes(&mesh, axis, 1.0);
+        for build in [adjacent_blocks, adjacent_blocks_across_chunks] {
+            let mesh = build(axis, VoxelMask::FULL, VoxelMask::FULL);
+            assert_adjacent_cubes(&mesh, axis, 1.0);
+        }
     }
 }
 
-fn shared_triangles(mesh: &Mesh, axis: usize) -> impl Iterator<Item = [Vec3; 3]> {
+fn triangles_on_plane(mesh: &Mesh, axis: usize, plane: f32) -> impl Iterator<Item = [Vec3; 3]> {
     mesh.triangles()
         .unwrap()
         .map(|triangle| triangle.vertices)
-        .filter(move |vertices| vertices.iter().all(|p| p[axis] == 1.0))
+        .filter(move |vertices| vertices.iter().all(|p| p[axis] == plane))
 }
 
 #[test]
@@ -96,18 +140,20 @@ fn slab_hides_half_a_side_and_the_entire_top_of_a_full_block() {
         slab.set_filled(pos, pos.y() < 2);
     }
 
-    let beside = adjacent_blocks(0, VoxelMask::FULL, slab);
-    let mut area = 0.0;
-    for [a, b, c] in shared_triangles(&beside, 0) {
-        assert!([a, b, c].iter().all(|p| p.y >= 0.5));
-        let cross = (b - a).cross(c - a);
-        assert!(cross.x > 0.0);
-        area += cross.x * 0.5;
-    }
-    assert_eq!(area, 0.5);
+    for build in [adjacent_blocks, adjacent_blocks_across_chunks] {
+        let beside = build(0, VoxelMask::FULL, slab);
+        let mut area = 0.0;
+        for [a, b, c] in triangles_on_plane(&beside, 0, 1.0) {
+            assert!([a, b, c].iter().all(|p| p.y >= 0.5));
+            let cross = (b - a).cross(c - a);
+            assert!(cross.x > 0.0);
+            area += cross.x * 0.5;
+        }
+        assert_eq!(area, 0.5);
 
-    let above = adjacent_blocks(1, VoxelMask::FULL, slab);
-    assert!(shared_triangles(&above, 1).next().is_none());
+        let above = build(1, VoxelMask::FULL, slab);
+        assert!(triangles_on_plane(&above, 1, 1.0).next().is_none());
+    }
 }
 
 #[test]
@@ -127,28 +173,53 @@ fn asymmetric_neighbors_keep_only_exposed_patches_in_both_directions() {
         lower.set_filled(voxel(3, 0, 1), true);
         upper.set_filled(voxel(0, 3, 2), true);
 
-        let mesh = adjacent_blocks(axis, lower, upper);
-        let mut counts = [0; 2];
-        for [a, b, c] in shared_triangles(&mesh, axis) {
-            let center = (a.min(b).min(c) + a.max(b).max(c)) * 0.5;
-            let mut coords = center.to_array();
-            coords.rotate_left(axis);
-            let normal = (b - a).cross(c - a) * 16.0;
-            if normal == Vec3::AXES[axis] {
-                assert_eq!(coords, [1.0, 0.125, 0.375]);
-                counts[0] += 1;
-            } else {
-                assert_eq!(normal, -Vec3::AXES[axis]);
-                assert_eq!(coords, [1.0, 0.875, 0.625]);
-                counts[1] += 1;
+        for build in [adjacent_blocks, adjacent_blocks_across_chunks] {
+            let mesh = build(axis, lower, upper);
+            let mut counts = [0; 2];
+            for [a, b, c] in triangles_on_plane(&mesh, axis, 1.0) {
+                let center = (a.min(b).min(c) + a.max(b).max(c)) * 0.5;
+                let mut coords = center.to_array();
+                coords.rotate_left(axis);
+                let normal = (b - a).cross(c - a) * 16.0;
+                if normal == Vec3::AXES[axis] {
+                    assert_eq!(coords, [1.0, 0.125, 0.375]);
+                    counts[0] += 1;
+                } else {
+                    assert_eq!(normal, -Vec3::AXES[axis]);
+                    assert_eq!(coords, [1.0, 0.875, 0.625]);
+                    counts[1] += 1;
+                }
             }
+            assert_eq!(counts, [2, 2], "Axis {axis}");
         }
-        assert_eq!(counts, [2, 2], "Axis {axis}");
     }
 }
 
 #[test]
-fn solid_chunk_has_only_six_outer_surfaces() {
+fn corner_voxel_skips_only_faces_toward_unloaded_chunks() {
+    let stone = registry().id("vs:stone").unwrap();
+    let mut mask = VoxelMask::EMPTY;
+    mask.set_filled(LocalVoxelPos::new(0, 0, 0).unwrap(), true);
+    let mut chunk = Chunk::new();
+    chunk.set(
+        LocalBlockPos::new(0, 0, 0).unwrap(),
+        BlockState::new(stone, mask),
+    );
+    let air = Chunk::new();
+    let neighbors = ChunkNeighbors {
+        neg_z: Some(&air),
+        ..Default::default()
+    };
+
+    // Открыты три грани внутри блока и одна на стыке с пустым чанком по −Z.
+    let mesh = Mesh::from(opaque_chunk(&chunk, &neighbors).unwrap());
+    assert_eq!(mesh.triangles().unwrap().count(), 8);
+    let outer = [0, 1, 2].map(|axis| triangles_on_plane(&mesh, axis, 0.0).count());
+    assert_eq!(outer, [0, 0, 2]);
+}
+
+#[test]
+fn solid_chunk_only_exposes_surfaces_next_to_known_air() {
     let stone = BlockState::full(registry().id("vs:stone").unwrap());
     let mut chunk = Chunk::new();
     for y in 0..CHUNK_EDGE {
@@ -159,8 +230,11 @@ fn solid_chunk_has_only_six_outer_surfaces() {
         }
     }
 
+    assert!(opaque_chunk(&chunk, &ChunkNeighbors::default()).is_none());
+    assert!(opaque_chunk(&chunk, &ChunkNeighbors::splat(&chunk)).is_none());
+
     // Проверяем площадь каждой стороны независимо от разбиения на прямоугольники.
-    let mesh = Mesh::from(opaque_chunk(&chunk).unwrap());
+    let mesh = mesh_in_air(&chunk);
     let edge = f32::from(CHUNK_EDGE);
     let mut areas = [[0.0; 2]; 3];
     for triangle in mesh.triangles().unwrap() {
@@ -213,7 +287,7 @@ fn mixed_chunk_has_outward_faces_at_both_scales() {
         BlockState::new(stone, mask),
     );
 
-    let mesh = Mesh::from(opaque_chunk(&chunk).unwrap());
+    let mesh = mesh_in_air(&chunk);
     assert_eq!(mesh.primitive_topology(), PrimitiveTopology::TriangleList);
     let [positions, normals] = [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL]
         .map(|attribute| mesh.attribute(attribute).unwrap().as_float3().unwrap());
