@@ -7,16 +7,28 @@ use vs_world::{Chunk, CubeFace, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS, V
 
 const VOXEL_SIZE: f32 = 1.0 / VOXELS_PER_AXIS as f32;
 
-/// Начальный угол и единичные рёбра грани в порядке обхода вершин.
+/// Грань единичного куба при взгляде снаружи.
+///
+/// ```text
+///        3 ────── 2
+///        ↑        │
+/// edge_v │        │
+///        0 ─────→ 1
+///          edge_u
+/// ```
 struct FaceGeometry {
-    p: Vec3,
-    u: Vec3,
-    v: Vec3,
+    /// Позиция вершины 0 относительно начала куба.
+    corner: Vec3,
+    /// Единичный вектор от вершины 0 к вершине 1.
+    edge_u: Vec3,
+    /// Единичный вектор от вершины 0 к вершине 3.
+    edge_v: Vec3,
 }
 
 impl From<CubeFace> for FaceGeometry {
     fn from(face: CubeFace) -> Self {
-        let (p, u, v) = match face {
+        // На противоположных гранях меняем рёбра местами, чтобы нормаль смотрела наружу.
+        let (corner, edge_u, edge_v) = match face {
             CubeFace::PosX => (Vec3::X, Vec3::Y, Vec3::Z),
             CubeFace::NegX => (Vec3::ZERO, Vec3::Z, Vec3::Y),
             CubeFace::PosY => (Vec3::Y, Vec3::Z, Vec3::X),
@@ -24,7 +36,11 @@ impl From<CubeFace> for FaceGeometry {
             CubeFace::PosZ => (Vec3::Z, Vec3::X, Vec3::Y),
             CubeFace::NegZ => (Vec3::ZERO, Vec3::Y, Vec3::X),
         };
-        Self { p, u, v }
+        Self {
+            corner,
+            edge_u,
+            edge_v,
+        }
     }
 }
 
@@ -165,14 +181,19 @@ fn mesh_block_boundary(
 
 impl MeshData {
     fn push_face(&mut self, origin: Vec3, size: f32, face: CubeFace) {
-        let FaceGeometry { p, u, v } = FaceGeometry::from(face);
+        let geometry = FaceGeometry::from(face);
         // Нормаль вычисляем по единичным рёбрам до масштабирования.
-        let normal = u.cross(v);
-        let p = origin + p * size;
-        let u = u * size;
-        let v = v * size;
+        let normal = geometry.edge_u.cross(geometry.edge_v);
+        let corner = origin + geometry.corner * size;
+        let edge_u = geometry.edge_u * size;
+        let edge_v = geometry.edge_v * size;
         let base = u32::try_from(self.positions.len()).expect("Mesh vertex index exceeds u32");
-        let corners = [p, p + u, p + u + v, p + v];
+        let corners = [
+            corner,
+            corner + edge_u,
+            corner + edge_u + edge_v,
+            corner + edge_v,
+        ];
         self.positions
             .extend(corners.map(|corner| corner.to_array()));
         self.normals.extend([normal.to_array(); 4]);
