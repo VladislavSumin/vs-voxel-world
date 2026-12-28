@@ -3,9 +3,42 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::{Mesh, Vec3},
 };
-use vs_world::{Chunk, VOXELS_PER_AXIS};
+use vs_world::{Chunk, LocalVoxelPos, VOXELS_PER_AXIS};
 
 const VOXEL_SIZE: f32 = 1.0 / VOXELS_PER_AXIS as f32;
+
+/// Грань единичного куба. Шаг к соседу направлен вдоль внешней нормали `u × v`.
+struct Face {
+    p: Vec3,
+    u: Vec3,
+    v: Vec3,
+    step: [i8; 3],
+}
+
+impl Face {
+    const fn new(p: Vec3, u: Vec3, v: Vec3, step: [i8; 3]) -> Self {
+        Self { p, u, v, step }
+    }
+
+    /// Возвращает `None`, если сосед лежит за пределами этого блока.
+    fn neighbor(&self, pos: LocalVoxelPos) -> Option<LocalVoxelPos> {
+        let [dx, dy, dz] = self.step;
+        LocalVoxelPos::new(
+            pos.x().checked_add_signed(dx)?,
+            pos.y().checked_add_signed(dy)?,
+            pos.z().checked_add_signed(dz)?,
+        )
+    }
+}
+
+const FACES: [Face; 6] = [
+    Face::new(Vec3::X, Vec3::Y, Vec3::Z, [1, 0, 0]),
+    Face::new(Vec3::ZERO, Vec3::Z, Vec3::Y, [-1, 0, 0]),
+    Face::new(Vec3::Y, Vec3::Z, Vec3::X, [0, 1, 0]),
+    Face::new(Vec3::ZERO, Vec3::X, Vec3::Z, [0, -1, 0]),
+    Face::new(Vec3::Z, Vec3::X, Vec3::Y, [0, 0, 1]),
+    Face::new(Vec3::ZERO, Vec3::Y, Vec3::X, [0, 0, -1]),
+];
 
 /// Каждый индекс выбирает позицию и нормаль одной вершины.
 #[derive(Default)]
@@ -16,14 +49,14 @@ pub(super) struct MeshData {
 }
 
 /// Строит общий меш в локальных координатах чанка. Если граней нет, возвращает `None`.
-/// Пока считаем все блоки непрозрачными и сохраняем внутренние грани.
+/// Пока считаем все блоки непрозрачными и сохраняем грани на стыках разных блоков.
 pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
     let mut data = MeshData::default();
     for (pos, block) in chunk.iter_blocks() {
         let origin = Vec3::new(f32::from(pos.x()), f32::from(pos.y()), f32::from(pos.z()));
         let mask = block.mask();
         if mask.is_full() {
-            data.push_cube(origin, 1.0);
+            data.push_full_block(origin);
             continue;
         }
 
@@ -33,31 +66,31 @@ pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
                 f32::from(voxel.y()),
                 f32::from(voxel.z()),
             ) * VOXEL_SIZE;
-            data.push_cube(origin + offset, VOXEL_SIZE);
+            let voxel_origin = origin + offset;
+            for face in &FACES {
+                if face.neighbor(voxel).is_some_and(|pos| mask.is_filled(pos)) {
+                    continue;
+                }
+                data.push_face(voxel_origin, VOXEL_SIZE, face);
+            }
         }
     }
     (!data.indices.is_empty()).then_some(data)
 }
 
 impl MeshData {
-    fn push_cube(&mut self, origin: Vec3, size: f32) {
-        // Начальный угол p и рёбра u, v. Порядок рёбер задаёт внешнюю нормаль u × v.
-        const FACES: [(Vec3, Vec3, Vec3); 6] = [
-            (Vec3::X, Vec3::Y, Vec3::Z),    // +X
-            (Vec3::ZERO, Vec3::Z, Vec3::Y), // −X
-            (Vec3::Y, Vec3::Z, Vec3::X),    // +Y
-            (Vec3::ZERO, Vec3::X, Vec3::Z), // −Y
-            (Vec3::Z, Vec3::X, Vec3::Y),    // +Z
-            (Vec3::ZERO, Vec3::Y, Vec3::X), // −Z
-        ];
-        for (p, u, v) in FACES {
-            // Нормаль вычисляем по единичным рёбрам до масштабирования.
-            let normal = u.cross(v);
-            self.push_face(origin + p * size, u * size, v * size, normal);
+    fn push_full_block(&mut self, origin: Vec3) {
+        for face in &FACES {
+            self.push_face(origin, 1.0, face);
         }
     }
 
-    fn push_face(&mut self, p: Vec3, u: Vec3, v: Vec3, normal: Vec3) {
+    fn push_face(&mut self, origin: Vec3, size: f32, face: &Face) {
+        // Нормаль вычисляем по единичным рёбрам до масштабирования.
+        let normal = face.u.cross(face.v);
+        let p = origin + face.p * size;
+        let u = face.u * size;
+        let v = face.v * size;
         let base = u32::try_from(self.positions.len()).expect("Mesh vertex index exceeds u32");
         let corners = [p, p + u, p + u + v, p + v];
         self.positions
@@ -87,6 +120,53 @@ mod tests {
     #[test]
     fn empty_chunk_has_no_mesh() {
         assert!(opaque_chunk(&Chunk::new()).is_none());
+    }
+
+    fn two_voxel_mesh(a: [u8; 3], b: [u8; 3]) -> Mesh {
+        let registry = BlockRegistry::new(vec![BlockType { key: "vs:stone" }]).unwrap();
+        let stone = registry.id("vs:stone").unwrap();
+        let mut mask = VoxelMask::EMPTY;
+        for [x, y, z] in [a, b] {
+            mask.set_filled(LocalVoxelPos::new(x, y, z).unwrap(), true);
+        }
+        let mut chunk = Chunk::new();
+        chunk.set(
+            LocalBlockPos::new(0, 0, 0).unwrap(),
+            BlockState::new(stone, mask),
+        );
+        Mesh::from(opaque_chunk(&chunk).unwrap())
+    }
+
+    #[test]
+    fn adjacent_voxels_omit_both_faces_on_the_shared_plane() {
+        for axis in 0..3 {
+            let mut neighbor = [1, 1, 1];
+            neighbor[axis] = 2;
+            let mesh = two_voxel_mesh([1, 1, 1], neighbor);
+            assert_eq!(mesh.indices().unwrap().len(), 10 * 6, "Axis {axis}");
+            // При любом направлении соседства общая плоскость проходит на отметке 0,5 м.
+            for triangle in mesh.triangles().unwrap() {
+                assert!(
+                    !triangle.vertices.iter().all(|p| p[axis] == 0.5),
+                    "Internal triangle on axis {axis}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn voxel_neighbors_do_not_wrap_at_block_boundaries() {
+        for (a, b) in [
+            ([3, 0, 0], [0, 0, 1]), // Конец строки X и начало следующей.
+            ([0, 0, 3], [0, 1, 0]), // Конец слоя XZ и начало следующего.
+            // Противоположные стороны блока по каждой оси.
+            ([3, 0, 0], [0, 0, 0]),
+            ([0, 3, 0], [0, 0, 0]),
+            ([0, 0, 3], [0, 0, 0]),
+        ] {
+            let mesh = two_voxel_mesh(a, b);
+            assert_eq!(mesh.indices().unwrap().len(), 12 * 6, "{a:?} and {b:?}");
+        }
     }
 
     #[test]
