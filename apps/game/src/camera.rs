@@ -1,4 +1,4 @@
-use crate::window::primary_window_focused;
+use crate::{scene, window::primary_window_focused};
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, MouseButtonInput},
     prelude::{
@@ -71,9 +71,7 @@ impl ControlledCamera {
 }
 
 fn spawn_camera(mut commands: Commands) {
-    // Смотрим в центр конструкции на стыке двух чанков.
-    let transform =
-        Transform::from_xyz(2.5, 4.0, 5.5).looking_at(Vec3::new(0.0, 2.0, 2.0), Vec3::Y);
+    let transform = scene::initial_camera_transform();
     let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
     commands.spawn((
         ControlledCamera {
@@ -248,17 +246,15 @@ mod tests {
                 .world_to_viewport(transform, point)
                 .unwrap_or_else(|error| panic!("Failed to project {point} ({error})"))
         };
-        assert!(project(Vec3::new(0.0, 2.0, 2.0)).abs_diff_eq(size * 0.5, 0.01));
+        assert!(project(Vec3::new(8.0, 128.0, 8.0)).abs_diff_eq(size * 0.5, 0.01));
 
-        for x in [-1.0, 1.0] {
-            for y in [1.0, 3.0] {
-                for z in [1.0, 3.0] {
-                    let corner = Vec3::new(x, y, z);
-                    assert!(
-                        viewport.contains(project(corner)),
-                        "Corner {corner} is outside the viewport"
-                    );
-                }
+        for x in [-32.0, 48.0] {
+            for z in [-32.0, 48.0] {
+                let corner = Vec3::new(x, 128.0, z);
+                assert!(
+                    viewport.contains(project(corner)),
+                    "Corner {corner} is outside the viewport"
+                );
             }
         }
     }
@@ -281,6 +277,11 @@ mod tests {
             .query_filtered::<Entity, With<ControlledCamera>>()
             .single(app.world())
             .expect("Expected exactly one controlled camera");
+        // У начала координат точности f32 хватает для проверки малых смещений за кадр.
+        app.world_mut()
+            .get_mut::<Transform>(camera)
+            .unwrap()
+            .translation = Vec3::ZERO;
         let window = app
             .world_mut()
             .query_filtered::<Entity, With<PrimaryWindow>>()

@@ -3,39 +3,25 @@ use bevy::prelude::{
     Assets, Color, Commands, DirectionalLight, GlobalAmbientLight, IVec3, Mesh, Mesh3d,
     MeshMaterial3d, ResMut, StandardMaterial, Transform, Vec3,
 };
-use vs_world::{
-    BlockRegistry, BlockState, BlockType, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos,
-    VOXELS_PER_AXIS, VoxelMask, VoxelWorld,
-};
+use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, FlatGenerator, VoxelWorld};
 
-fn demo_chunks() -> [(ChunkPos, Chunk); 2] {
-    const STONE: BlockType = BlockType { key: "vs:stone" };
-    const LAST: u8 = CHUNK_EDGE - 1;
-    let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
-    let stone = registry.id(STONE.key).expect("Missing demo stone block");
-    let cube = Some(BlockState::full(stone));
+const GROUND_HEIGHT: u16 = 128;
 
-    let mut slab = VoxelMask::EMPTY;
-    let mut stairs = VoxelMask::EMPTY;
-    for voxel in VoxelMask::FULL.iter_filled() {
-        slab.set_filled(voxel, voxel.y() < VOXELS_PER_AXIS / 2);
-        stairs.set_filled(voxel, voxel.x() + voxel.y() < VOXELS_PER_AXIS);
-    }
+pub(super) fn initial_camera_transform() -> Transform {
+    let half_edge = f32::from(CHUNK_EDGE) * 0.5;
+    let center = Vec3::new(half_edge, f32::from(GROUND_HEIGHT), half_edge);
+    Transform::from_translation(center + Vec3::new(12.0, 100.0, 36.0)).looking_at(center, Vec3::Y)
+}
 
-    // На плоскости X = 0 граничат ячейки с локальными X = 15 слева и X = 0 справа.
-    let pos = |x, y, z| LocalBlockPos::new(x, y, z).expect("Demo block outside the chunk");
-    let mut left = Chunk::new();
-    left.set(pos(LAST, 1, 1), cube);
-    left.set(pos(LAST, 1, 2), cube);
-    left.set(pos(LAST, 2, 2), BlockState::new(stone, stairs));
-
-    let mut right = Chunk::new();
-    right.set(pos(0, 1, 1), cube);
-    right.set(pos(0, 2, 1), cube);
-    right.set(pos(0, 1, 2), BlockState::new(stone, slab));
-
-    let chunk_pos = |x| ChunkPos::new(x, 0, 0).expect("Invalid demo chunk position");
-    [(chunk_pos(-1), left), (chunk_pos(0), right)]
+fn demo_chunk_positions() -> impl Iterator<Item = ChunkPos> {
+    // Верхний блок грунта лежит на метр ниже поверхности. Чанк над ним
+    // нужен для построения верхних граней на границе с воздухом.
+    let ground_y = (i32::from(GROUND_HEIGHT) - 1) / i32::from(CHUNK_EDGE);
+    let columns = (-2..=2).flat_map(|z| (-2..=2).map(move |x| (x, z)));
+    columns.flat_map(move |(x, z)| {
+        [ground_y, ground_y + 1]
+            .map(|y| ChunkPos::new(x, y, z).expect("Invalid demo chunk position"))
+    })
 }
 
 fn chunk_transform(pos: ChunkPos) -> Transform {
@@ -48,32 +34,44 @@ pub(super) fn spawn_demo_chunks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    // До построения первого меша в мире должны быть доступны оба чанка.
+    const STONE: BlockType = BlockType { key: "vs:stone" };
+    let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
+    let generator = FlatGenerator {
+        ground: registry.id(STONE.key).expect("Missing demo stone block"),
+        height: GROUND_HEIGHT,
+    };
+
+    // Сначала загружаем весь участок, чтобы меши не зависели от порядка генерации.
     let mut world = VoxelWorld::new();
-    let [left_pos, right_pos] = demo_chunks().map(|(pos, chunk)| {
+    for pos in demo_chunk_positions() {
+        let chunk = generator.generate(pos);
         assert!(
             world.try_insert_chunk(pos, chunk).is_ok(),
             "Duplicate demo chunk at {pos:?}"
         );
-        pos
-    });
+    }
 
-    // Цветом выделяем границу чанков. Все блоки в обоих чанках — камень.
+    // Цветом выделяем границы чанков. Весь грунт состоит из камня.
     let green = Color::srgb_u8(0x34, 0xD3, 0x99);
     let amber = Color::srgb_u8(0xFB, 0xBF, 0x24);
-    for (pos, base_color) in [(left_pos, green), (right_pos, amber)] {
+    let chunk_materials = [green, amber].map(|base_color| {
+        materials.add(StandardMaterial {
+            base_color,
+            perceptual_roughness: 0.8,
+            ..Default::default()
+        })
+    });
+
+    for pos in demo_chunk_positions() {
         let chunk = world.get_chunk(pos).expect("Missing demo chunk");
         let neighbors = meshing::ChunkNeighbors::from_world(&world, pos);
         let Some(data) = meshing::opaque_chunk(chunk, &neighbors) else {
             continue;
         };
+        let color_index = (pos.x() + pos.z()).rem_euclid(2) as usize;
         commands.spawn((
             Mesh3d(meshes.add(data)),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                base_color,
-                perceptual_roughness: 0.8,
-                ..Default::default()
-            })),
+            MeshMaterial3d(chunk_materials[color_index].clone()),
             chunk_transform(pos),
         ));
     }
@@ -103,7 +101,7 @@ mod tests {
     };
 
     #[test]
-    fn demo_chunks_meet_at_x_zero_with_distinct_materials() {
+    fn demo_chunks_form_a_flat_surface_with_two_alternating_materials() {
         let mut app = App::new();
         app.add_plugins(TransformPlugin)
             .init_resource::<Assets<Mesh>>()
@@ -115,44 +113,55 @@ mod tests {
         let mut query =
             world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
         let mut chunks = query.iter(world).collect::<Vec<_>>();
-        assert_eq!(chunks.len(), 2);
-        chunks.sort_by(|(.., a), (.., b)| a.translation().x.total_cmp(&b.translation().x));
-        let (left, left_material, left_transform) = chunks[0];
-        let (right, right_material, right_transform) = chunks[1];
-        assert_ne!(left.0, right.0);
+        assert_eq!(chunks.len(), 25);
+        chunks.sort_by_key(|(.., transform)| {
+            let pos = transform.translation().as_ivec3();
+            (pos.z, pos.x)
+        });
+
         let materials = world.resource::<Assets<StandardMaterial>>();
-        assert_ne!(
-            materials.get(&left_material.0).unwrap().base_color,
-            materials.get(&right_material.0).unwrap().base_color
-        );
+        let palette = [chunks[0].1, chunks[1].1];
+        let [a, b] = palette.map(|material| materials.get(material).unwrap().base_color);
+        assert_ne!(a, b);
 
         let meshes = world.resource::<Assets<Mesh>>();
-        // Слева открыты половина грани куба над плитой и торец нижней ступени,
-        // справа — целая грань верхнего куба.
-        for (handle, transform, min_x, expected_area) in [
-            (left, left_transform, -1.0, 0.75),
-            (right, right_transform, 0.0, 1.0),
-        ] {
+        for (index, (handle, material, transform)) in chunks.into_iter().enumerate() {
+            let (column, row) = (index % 5, index / 5);
+            assert_eq!(material, palette[(column + row) % 2]);
+
             let mesh = meshes
                 .get(&handle.0)
                 .unwrap()
                 .clone()
                 .transformed_by(transform.compute_transform());
-            let bounds = mesh.get_aabb().expect("Missing chunk bounds");
-            assert_eq!(Vec3::from(bounds.min()), Vec3::new(min_x, 1.0, 1.0));
-            assert_eq!(Vec3::from(bounds.max()), Vec3::new(min_x + 1.0, 3.0, 3.0));
-            assert_eq!(area_on_shared_plane(&mesh), expected_area);
+            let x = -32.0 + column as f32 * 16.0;
+            let z = -32.0 + row as f32 * 16.0;
+            assert_ground_surface(&mesh, x, z);
         }
     }
 
-    fn area_on_shared_plane(mesh: &Mesh) -> f32 {
-        mesh.triangles()
+    fn assert_ground_surface(mesh: &Mesh, x: f32, z: f32) {
+        let bounds = mesh.get_aabb().expect("Missing chunk bounds");
+        assert_eq!(Vec3::from(bounds.min()), Vec3::new(x, 128.0, z));
+        assert_eq!(
+            Vec3::from(bounds.max()),
+            Vec3::new(x + 16.0, 128.0, z + 16.0)
+        );
+        let normals = mesh
+            .attribute(Mesh::ATTRIBUTE_NORMAL)
             .unwrap()
-            .filter(|triangle| triangle.vertices.iter().all(|p| p.x == 0.0))
-            .map(|triangle| {
-                let [a, b, c] = triangle.vertices;
-                (b - a).cross(c - a).length() * 0.5
-            })
-            .sum()
+            .as_float3()
+            .unwrap();
+        assert!(normals.iter().all(|&normal| normal == Vec3::Y.to_array()));
+
+        // Проверяем ориентацию и площадь поверхности независимо от разбиения на грани.
+        let mut area = 0.0;
+        for triangle in mesh.triangles().unwrap() {
+            let [a, b, c] = triangle.vertices;
+            let triangle_area = (b - a).cross(c - a).y * 0.5;
+            assert!(triangle_area > 0.0);
+            area += triangle_area;
+        }
+        assert_eq!(area, 16.0 * 16.0);
     }
 }
