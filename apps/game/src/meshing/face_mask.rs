@@ -1,4 +1,4 @@
-use vs_world::{CubeFace, LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};
+use vs_world::{CubeFace, LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask, iter_set_bits};
 
 const _: () = assert!((VOXELS_PER_AXIS as u32).pow(2) == u16::BITS);
 
@@ -33,15 +33,8 @@ impl FaceMask {
 
     /// Возвращает координаты участков `(a, b)` по возрастанию номера бита.
     pub(super) fn iter_filled(self) -> impl Iterator<Item = (u8, u8)> {
-        let mut bits = self.0;
-        std::iter::from_fn(move || {
-            if bits == 0 {
-                return None;
-            }
-            let index = bits.trailing_zeros() as u8;
-            bits &= bits - 1;
-            Some((index % VOXELS_PER_AXIS, index / VOXELS_PER_AXIS))
-        })
+        iter_set_bits(u64::from(self.0))
+            .map(|index| (index % VOXELS_PER_AXIS, index / VOXELS_PER_AXIS))
     }
 }
 

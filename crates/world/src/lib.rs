@@ -1,5 +1,6 @@
 //! Данные воксельного мира, общие для клиента и сервера.
 
+mod bits;
 mod block;
 mod chunk;
 mod face;
@@ -8,6 +9,7 @@ mod voxel;
 mod world;
 mod worlds;
 
+pub use bits::iter_set_bits;
 pub use block::{BlockRegistry, BlockRegistryError, BlockState, BlockType, BlockTypeId};
 pub use chunk::{CHUNK_EDGE, Chunk, LocalBlockPos};
 pub use face::CubeFace;

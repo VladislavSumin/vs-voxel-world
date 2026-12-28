@@ -1,4 +1,4 @@
-use crate::CubeFace;
+use crate::{CubeFace, iter_set_bits};
 
 const BITS_PER_AXIS: u8 = 2;
 
@@ -99,17 +99,7 @@ impl VoxelMask {
     /// Возвращает занятые позиции по возрастанию индекса бита (X, затем Z, затем Y).
     /// Итератор работает с копией маски и пропускает свободные воксели.
     pub fn iter_filled(self) -> impl Iterator<Item = LocalVoxelPos> {
-        let mut bits = self.0;
-        std::iter::from_fn(move || {
-            if bits == 0 {
-                return None;
-            }
-
-            let index = bits.trailing_zeros() as u8;
-            // Сбрасываем только младший установленный бит.
-            bits &= bits - 1;
-            Some(LocalVoxelPos(index))
-        })
+        iter_set_bits(self.0).map(LocalVoxelPos)
     }
 }
 
