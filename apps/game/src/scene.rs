@@ -1,21 +1,19 @@
 use crate::meshing;
 use bevy::prelude::{
-    Assets, Color, Commands, DirectionalLight, GlobalAmbientLight, Mesh, Mesh3d, MeshMaterial3d,
-    ResMut, StandardMaterial, Transform, Vec3,
+    Assets, Color, Commands, DirectionalLight, GlobalAmbientLight, IVec3, Mesh, Mesh3d,
+    MeshMaterial3d, ResMut, StandardMaterial, Transform, Vec3,
 };
 use vs_world::{
-    BlockRegistry, BlockState, BlockType, Chunk, LocalBlockPos, VOXELS_PER_AXIS, VoxelMask,
+    BlockRegistry, BlockState, BlockType, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos,
+    VOXELS_PER_AXIS, VoxelMask,
 };
 
-fn demo_chunk() -> Chunk {
+fn demo_chunks() -> [(ChunkPos, Chunk); 2] {
     const STONE: BlockType = BlockType { key: "vs:stone" };
+    const LAST: u8 = CHUNK_EDGE - 1;
     let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
     let stone = registry.id(STONE.key).expect("Missing demo stone block");
-    let pos = |x, y, z| LocalBlockPos::new(x, y, z).expect("Demo block outside the chunk");
-    let mut chunk = Chunk::new();
-    for (x, y, z) in [(0, 0, 0), (1, 0, 0), (0, 0, 1), (1, 1, 0)] {
-        chunk.set(pos(x, y, z), Some(BlockState::full(stone)));
-    }
+    let cube = Some(BlockState::full(stone));
 
     let mut slab = VoxelMask::EMPTY;
     let mut stairs = VoxelMask::EMPTY;
@@ -23,35 +21,63 @@ fn demo_chunk() -> Chunk {
         slab.set_filled(voxel, voxel.y() < VOXELS_PER_AXIS / 2);
         stairs.set_filled(voxel, voxel.x() + voxel.y() < VOXELS_PER_AXIS);
     }
-    chunk.set(pos(1, 0, 1), BlockState::new(stone, slab));
-    chunk.set(pos(0, 1, 1), BlockState::new(stone, stairs));
-    chunk
+
+    // На плоскости X = 0 граничат ячейки с локальными X = 15 слева и X = 0 справа.
+    let pos = |x, y, z| LocalBlockPos::new(x, y, z).expect("Demo block outside the chunk");
+    let mut left = Chunk::new();
+    left.set(pos(LAST, 1, 1), cube);
+    left.set(pos(LAST, 1, 2), cube);
+    left.set(pos(LAST, 2, 2), BlockState::new(stone, stairs));
+
+    let mut right = Chunk::new();
+    right.set(pos(0, 1, 1), cube);
+    right.set(pos(0, 2, 1), cube);
+    right.set(pos(0, 1, 2), BlockState::new(stone, slab));
+
+    let chunk_pos = |x| ChunkPos::new(x, 0, 0).expect("Invalid demo chunk position");
+    [(chunk_pos(-1), left), (chunk_pos(0), right)]
 }
 
-pub(super) fn spawn_demo_chunk(
+fn chunk_transform(pos: ChunkPos) -> Transform {
+    let position = IVec3::new(pos.x(), pos.y(), pos.z());
+    Transform::from_translation(position.as_vec3() * f32::from(CHUNK_EDGE))
+}
+
+pub(super) fn spawn_demo_chunks(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    // Конструкция касается только трёх граней чанка у начала координат.
-    let air = Chunk::new();
-    let neighbors = meshing::ChunkNeighbors {
-        neg_x: Some(&air),
-        neg_y: Some(&air),
-        neg_z: Some(&air),
+    let [(left_pos, left), (right_pos, right)] = demo_chunks();
+    let left_neighbors = meshing::ChunkNeighbors {
+        pos_x: Some(&right),
         ..Default::default()
     };
-    let Some(data) = meshing::opaque_chunk(&demo_chunk(), &neighbors) else {
-        return;
+    let right_neighbors = meshing::ChunkNeighbors {
+        neg_x: Some(&left),
+        ..Default::default()
     };
-    commands.spawn((
-        Mesh3d(meshes.add(data)),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb_u8(0x34, 0xD3, 0x99),
-            perceptual_roughness: 0.8,
-            ..Default::default()
-        })),
-    ));
+
+    // Цветом выделяем границу чанков. Все блоки в обоих чанках — камень.
+    let green = Color::srgb_u8(0x34, 0xD3, 0x99);
+    let amber = Color::srgb_u8(0xFB, 0xBF, 0x24);
+    for (pos, chunk, neighbors, base_color) in [
+        (left_pos, &left, left_neighbors, green),
+        (right_pos, &right, right_neighbors, amber),
+    ] {
+        let Some(data) = meshing::opaque_chunk(chunk, &neighbors) else {
+            continue;
+        };
+        commands.spawn((
+            Mesh3d(meshes.add(data)),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color,
+                perceptual_roughness: 0.8,
+                ..Default::default()
+            })),
+            chunk_transform(pos),
+        ));
+    }
 }
 
 pub(super) fn setup_lighting(mut commands: Commands) {
@@ -71,37 +97,63 @@ pub(super) fn setup_lighting(mut commands: Commands) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Assets, Mesh, Mesh3d, StandardMaterial, Vec3, spawn_demo_chunk};
+    use super::{Assets, Mesh, Mesh3d, MeshMaterial3d, StandardMaterial, Vec3, spawn_demo_chunks};
     use bevy::{
         camera::primitives::MeshAabb,
         prelude::{App, GlobalTransform, Startup, TransformPlugin},
     };
 
     #[test]
-    fn demo_chunk_uses_one_mesh_at_the_world_origin() {
+    fn demo_chunks_meet_at_x_zero_with_distinct_materials() {
         let mut app = App::new();
         app.add_plugins(TransformPlugin)
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
-            .add_systems(Startup, spawn_demo_chunk);
+            .add_systems(Startup, spawn_demo_chunks);
         app.update();
 
-        let (mesh, transform) = app
-            .world_mut()
-            .query::<(&Mesh3d, &GlobalTransform)>()
-            .single(app.world())
-            .expect("Expected exactly one chunk mesh");
-        let mesh = app
-            .world()
-            .resource::<Assets<Mesh>>()
-            .get(mesh)
-            .expect("Missing chunk mesh");
-        let bounds = mesh
-            .clone()
-            .transformed_by(transform.compute_transform())
-            .get_aabb()
-            .expect("Missing chunk bounds");
-        assert_eq!(Vec3::from(bounds.min()), Vec3::ZERO);
-        assert_eq!(Vec3::from(bounds.max()), Vec3::splat(2.0));
+        let world = app.world_mut();
+        let mut query =
+            world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
+        let mut chunks = query.iter(world).collect::<Vec<_>>();
+        assert_eq!(chunks.len(), 2);
+        chunks.sort_by(|(.., a), (.., b)| a.translation().x.total_cmp(&b.translation().x));
+        let (left, left_material, left_transform) = chunks[0];
+        let (right, right_material, right_transform) = chunks[1];
+        assert_ne!(left.0, right.0);
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        assert_ne!(
+            materials.get(&left_material.0).unwrap().base_color,
+            materials.get(&right_material.0).unwrap().base_color
+        );
+
+        let meshes = world.resource::<Assets<Mesh>>();
+        // Слева открыты половина грани куба над плитой и торец нижней ступени,
+        // справа — целая грань верхнего куба.
+        for (handle, transform, min_x, expected_area) in [
+            (left, left_transform, -1.0, 0.75),
+            (right, right_transform, 0.0, 1.0),
+        ] {
+            let mesh = meshes
+                .get(&handle.0)
+                .unwrap()
+                .clone()
+                .transformed_by(transform.compute_transform());
+            let bounds = mesh.get_aabb().expect("Missing chunk bounds");
+            assert_eq!(Vec3::from(bounds.min()), Vec3::new(min_x, 1.0, 1.0));
+            assert_eq!(Vec3::from(bounds.max()), Vec3::new(min_x + 1.0, 3.0, 3.0));
+            assert_eq!(area_on_shared_plane(&mesh), expected_area);
+        }
+    }
+
+    fn area_on_shared_plane(mesh: &Mesh) -> f32 {
+        mesh.triangles()
+            .unwrap()
+            .filter(|triangle| triangle.vertices.iter().all(|p| p.x == 0.0))
+            .map(|triangle| {
+                let [a, b, c] = triangle.vertices;
+                (b - a).cross(c - a).length() * 0.5
+            })
+            .sum()
     }
 }

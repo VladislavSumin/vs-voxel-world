@@ -71,8 +71,9 @@ impl ControlledCamera {
 }
 
 fn spawn_camera(mut commands: Commands) {
-    // Смотрим в центр метрового блока с координатами (0, 0, 0).
-    let transform = Transform::from_xyz(3.0, 2.5, 4.0).looking_at(Vec3::splat(0.5), Vec3::Y);
+    // Смотрим в центр конструкции на стыке двух чанков.
+    let transform =
+        Transform::from_xyz(2.5, 4.0, 5.5).looking_at(Vec3::new(0.0, 2.0, 2.0), Vec3::Y);
     let (yaw, pitch, _) = transform.rotation.to_euler(EulerRot::YXZ);
     commands.spawn((
         ControlledCamera {
@@ -201,7 +202,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn camera_frames_first_block_before_and_after_resize() {
+    fn camera_frames_demo_before_and_after_resize() {
         let mut app = App::new();
         // Запускаем штатный расчёт проекции Bevy без системного окна и видеокарты.
         app.add_plugins((window_plugin(), TransformPlugin))
@@ -211,7 +212,7 @@ mod tests {
             .add_systems(Startup, spawn_camera)
             .add_systems(PostUpdate, camera_system);
         app.update();
-        assert_block_in_frame(&mut app);
+        assert_demo_in_frame(&mut app);
 
         let world = app.world_mut();
         let (entity, mut window) = world
@@ -226,10 +227,10 @@ mod tests {
             height: size.y,
         });
         app.update();
-        assert_block_in_frame(&mut app);
+        assert_demo_in_frame(&mut app);
     }
 
-    fn assert_block_in_frame(app: &mut App) {
+    fn assert_demo_in_frame(app: &mut App) {
         let world = app.world_mut();
         let window = world
             .query_filtered::<&Window, With<PrimaryWindow>>()
@@ -247,11 +248,11 @@ mod tests {
                 .world_to_viewport(transform, point)
                 .unwrap_or_else(|error| panic!("Failed to project {point} ({error})"))
         };
-        assert!(project(Vec3::splat(0.5)).abs_diff_eq(size * 0.5, 0.01));
+        assert!(project(Vec3::new(0.0, 2.0, 2.0)).abs_diff_eq(size * 0.5, 0.01));
 
-        for x in [0.0, 1.0] {
-            for y in [0.0, 1.0] {
-                for z in [0.0, 1.0] {
+        for x in [-1.0, 1.0] {
+            for y in [1.0, 3.0] {
+                for z in [1.0, 3.0] {
                     let corner = Vec3::new(x, y, z);
                     assert!(
                         viewport.contains(project(corner)),
