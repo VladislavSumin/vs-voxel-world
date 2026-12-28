@@ -1,4 +1,4 @@
-use crate::{CHUNK_EDGE, LocalBlockPos};
+use crate::{CHUNK_EDGE, CubeFace, LocalBlockPos};
 
 const EDGE: i32 = CHUNK_EDGE as i32;
 
@@ -99,6 +99,14 @@ impl ChunkPos {
         self.z
     }
 
+    /// Возвращает позицию соседнего чанка за гранью `face` независимо от его загрузки.
+    /// За пределами сетки блоков возвращает `None`.
+    pub const fn neighbor(self, face: CubeFace) -> Option<Self> {
+        let [dx, dy, dz] = face.offset();
+        // Диапазон координат чанков уже диапазона i32, поэтому шаг на единицу безопасен.
+        Self::new(self.x + dx as i32, self.y + dy as i32, self.z + dz as i32)
+    }
+
     /// Восстанавливает глобальные координаты ячейки по её положению в чанке.
     /// Обратное преобразование для [`BlockPos::split`].
     pub const fn block_pos(self, local: LocalBlockPos) -> BlockPos {
@@ -113,7 +121,7 @@ impl ChunkPos {
 #[cfg(test)]
 mod tests {
     use super::{BlockPos, ChunkPos};
-    use crate::{CHUNK_EDGE, LocalBlockPos};
+    use crate::{CHUNK_EDGE, CubeFace, LocalBlockPos};
 
     #[test]
     fn splits_across_chunk_boundaries_on_each_axis() {
@@ -144,6 +152,24 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn chunk_neighbors_follow_faces_and_stop_at_grid_limits() {
+        let pos = ChunkPos::new(-1, -3, 7).unwrap();
+        let (min, _) = BlockPos::new(i32::MIN, i32::MIN, i32::MIN).split();
+        let (max, _) = BlockPos::new(i32::MAX, i32::MAX, i32::MAX).split();
+        for (face, x, y, z) in [
+            (CubeFace::PosX, 0, -3, 7),
+            (CubeFace::PosY, -1, -2, 7),
+            (CubeFace::PosZ, -1, -3, 8),
+        ] {
+            let next = ChunkPos::new(x, y, z).unwrap();
+            assert_eq!(pos.neighbor(face), Some(next));
+            assert_eq!(next.neighbor(face.opposite()), Some(pos));
+            assert_eq!(min.neighbor(face.opposite()), None);
+            assert_eq!(max.neighbor(face), None);
         }
     }
 

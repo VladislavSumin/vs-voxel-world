@@ -4,8 +4,8 @@ use bevy::{
     prelude::{Mesh, Vec3},
 };
 use vs_world::{
-    BlockRegistry, BlockState, BlockType, CHUNK_EDGE, Chunk, LocalBlockPos, LocalVoxelPos,
-    VoxelMask,
+    BlockPos, BlockRegistry, BlockState, BlockType, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos,
+    LocalVoxelPos, VoxelMask, VoxelWorld,
 };
 
 fn registry() -> BlockRegistry {
@@ -24,6 +24,12 @@ fn empty_chunk_has_no_mesh() {
 fn mesh_in_air(chunk: &Chunk) -> Mesh {
     let air = Chunk::new();
     Mesh::from(opaque_chunk(chunk, &ChunkNeighbors::splat(&air)).unwrap())
+}
+
+fn mesh_in_world(world: &VoxelWorld, pos: ChunkPos) -> Mesh {
+    let chunk = world.get_chunk(pos).unwrap();
+    let neighbors = ChunkNeighbors::from_world(world, pos);
+    Mesh::from(opaque_chunk(chunk, &neighbors).unwrap())
 }
 
 fn two_voxel_mesh(a: [u8; 3], b: [u8; 3]) -> Mesh {
@@ -83,35 +89,24 @@ fn adjacent_blocks(axis: usize, lower: VoxelMask, upper: VoxelMask) -> Mesh {
 /// позволяют заметить перестановку осей при переходе через границу.
 fn adjacent_blocks_across_chunks(axis: usize, lower: VoxelMask, upper: VoxelMask) -> Mesh {
     let registry = registry();
-    let make_chunk = |layer, block| {
+    let mut world = VoxelWorld::new();
+    let mut add_block = |layer, block| {
         let mut coords = [2, 7, 11];
         coords[axis] = layer;
         let [x, y, z] = coords;
+        let (pos, local) = BlockPos::new(x, y, z).split();
         let mut chunk = Chunk::new();
-        chunk.set(LocalBlockPos::new(x, y, z).unwrap(), block);
-        (chunk, Vec3::from(coords.map(f32::from)))
+        chunk.set(local, block);
+        assert!(world.try_insert_chunk(pos, chunk).is_ok());
+        let origin = Vec3::from([local.x(), local.y(), local.z()].map(f32::from));
+        (pos, origin)
     };
-    let (a, origin_a) = make_chunk(
-        CHUNK_EDGE - 1,
-        BlockState::new(registry.id("vs:stone").unwrap(), lower),
-    );
-    let (b, origin_b) = make_chunk(0, BlockState::new(registry.id("vs:wood").unwrap(), upper));
-
-    let mut neighbors_a = ChunkNeighbors::default();
-    let mut neighbors_b = ChunkNeighbors::default();
-    let (positive, negative) = match axis {
-        0 => (&mut neighbors_a.pos_x, &mut neighbors_b.neg_x),
-        1 => (&mut neighbors_a.pos_y, &mut neighbors_b.neg_y),
-        2 => (&mut neighbors_a.pos_z, &mut neighbors_b.neg_z),
-        _ => unreachable!(),
-    };
-    *positive = Some(&b);
-    *negative = Some(&a);
+    let (a, origin_a) = add_block(-1, BlockState::new(registry.id("vs:stone").unwrap(), lower));
+    let (b, origin_b) = add_block(0, BlockState::new(registry.id("vs:wood").unwrap(), upper));
 
     // Совмещаем локальные меши в тех же координатах, что и в adjacent_blocks().
-    let mut mesh = Mesh::from(opaque_chunk(&a, &neighbors_a).unwrap()).translated_by(-origin_a);
-    let other = Mesh::from(opaque_chunk(&b, &neighbors_b).unwrap())
-        .translated_by(Vec3::AXES[axis] - origin_b);
+    let mut mesh = mesh_in_world(&world, a).translated_by(-origin_a);
+    let other = mesh_in_world(&world, b).translated_by(Vec3::AXES[axis] - origin_b);
     mesh.merge(&other).unwrap();
     mesh
 }
@@ -205,14 +200,14 @@ fn corner_voxel_skips_only_faces_toward_unloaded_chunks() {
         LocalBlockPos::new(0, 0, 0).unwrap(),
         BlockState::new(stone, mask),
     );
-    let air = Chunk::new();
-    let neighbors = ChunkNeighbors {
-        neg_z: Some(&air),
-        ..Default::default()
-    };
+    let mut world = VoxelWorld::new();
+    let pos = ChunkPos::new(0, 0, 0).unwrap();
+    let neg_z = ChunkPos::new(0, 0, -1).unwrap();
+    assert!(world.try_insert_chunk(pos, chunk).is_ok());
+    assert!(world.try_insert_chunk(neg_z, Chunk::new()).is_ok());
 
     // Открыты три грани внутри блока и одна на стыке с пустым чанком по −Z.
-    let mesh = Mesh::from(opaque_chunk(&chunk, &neighbors).unwrap());
+    let mesh = mesh_in_world(&world, pos);
     assert_eq!(mesh.triangles().unwrap().count(), 8);
     let outer = [0, 1, 2].map(|axis| triangles_on_plane(&mesh, axis, 0.0).count());
     assert_eq!(outer, [0, 0, 2]);

@@ -5,7 +5,7 @@ use bevy::prelude::{
 };
 use vs_world::{
     BlockRegistry, BlockState, BlockType, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos,
-    VOXELS_PER_AXIS, VoxelMask,
+    VOXELS_PER_AXIS, VoxelMask, VoxelWorld,
 };
 
 fn demo_chunks() -> [(ChunkPos, Chunk); 2] {
@@ -48,23 +48,22 @@ pub(super) fn spawn_demo_chunks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let [(left_pos, left), (right_pos, right)] = demo_chunks();
-    let left_neighbors = meshing::ChunkNeighbors {
-        pos_x: Some(&right),
-        ..Default::default()
-    };
-    let right_neighbors = meshing::ChunkNeighbors {
-        neg_x: Some(&left),
-        ..Default::default()
-    };
+    // До построения первого меша в мире должны быть доступны оба чанка.
+    let mut world = VoxelWorld::new();
+    let [left_pos, right_pos] = demo_chunks().map(|(pos, chunk)| {
+        assert!(
+            world.try_insert_chunk(pos, chunk).is_ok(),
+            "Duplicate demo chunk at {pos:?}"
+        );
+        pos
+    });
 
     // Цветом выделяем границу чанков. Все блоки в обоих чанках — камень.
     let green = Color::srgb_u8(0x34, 0xD3, 0x99);
     let amber = Color::srgb_u8(0xFB, 0xBF, 0x24);
-    for (pos, chunk, neighbors, base_color) in [
-        (left_pos, &left, left_neighbors, green),
-        (right_pos, &right, right_neighbors, amber),
-    ] {
+    for (pos, base_color) in [(left_pos, green), (right_pos, amber)] {
+        let chunk = world.get_chunk(pos).expect("Missing demo chunk");
+        let neighbors = meshing::ChunkNeighbors::from_world(&world, pos);
         let Some(data) = meshing::opaque_chunk(chunk, &neighbors) else {
             continue;
         };
