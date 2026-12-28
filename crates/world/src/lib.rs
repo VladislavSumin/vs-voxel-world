@@ -11,5 +11,5 @@ pub use block::{BlockRegistry, BlockRegistryError, BlockState, BlockType, BlockT
 pub use chunk::{CHUNK_EDGE, Chunk, LocalBlockPos};
 pub use position::{BlockPos, ChunkPos};
 pub use voxel::{LocalVoxelPos, VoxelMask};
-pub use world::VoxelWorld;
+pub use world::{ChunkNotLoaded, VoxelWorld};
 pub use worlds::{VoxelWorlds, WorldId};
