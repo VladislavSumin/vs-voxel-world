@@ -14,6 +14,6 @@ fn main() -> AppExit {
         .insert_resource(WinitSettings::game())
         .add_plugins(DefaultPlugins.set(window::window_plugin()))
         .add_plugins((camera::CameraControlPlugin, diagnostics::DebugOverlayPlugin))
-        .add_systems(Startup, (scene::spawn_cube, scene::setup_lighting))
+        .add_systems(Startup, (scene::spawn_demo_chunk, scene::setup_lighting))
         .run()
 }

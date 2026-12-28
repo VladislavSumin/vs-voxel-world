@@ -14,6 +14,7 @@ bevy = { workspace = true, features = [
     "bevy_ui_render",
     "default_font",
 ] }
+vs-world.workspace = true
 
 [lints]
 workspace = true
