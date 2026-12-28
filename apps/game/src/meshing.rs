@@ -3,7 +3,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::{Mesh, Vec3},
 };
-use vs_world::{Chunk, LocalVoxelPos, VOXELS_PER_AXIS};
+use vs_world::{Chunk, LocalBlockPos, LocalVoxelPos, VOXELS_PER_AXIS};
 
 const VOXEL_SIZE: f32 = 1.0 / VOXELS_PER_AXIS as f32;
 
@@ -20,14 +20,26 @@ impl Face {
         Self { p, u, v, step }
     }
 
-    /// Возвращает `None`, если сосед лежит за пределами этого блока.
-    fn neighbor(&self, pos: LocalVoxelPos) -> Option<LocalVoxelPos> {
+    /// Смещает координаты на шаг к соседу. Границы сетки проверяет конструктор позиции.
+    fn step_from(&self, x: u8, y: u8, z: u8) -> Option<[u8; 3]> {
         let [dx, dy, dz] = self.step;
-        LocalVoxelPos::new(
-            pos.x().checked_add_signed(dx)?,
-            pos.y().checked_add_signed(dy)?,
-            pos.z().checked_add_signed(dz)?,
-        )
+        Some([
+            x.checked_add_signed(dx)?,
+            y.checked_add_signed(dy)?,
+            z.checked_add_signed(dz)?,
+        ])
+    }
+
+    /// Возвращает `None`, если соседний воксель лежит за пределами блока.
+    fn neighbor_voxel(&self, pos: LocalVoxelPos) -> Option<LocalVoxelPos> {
+        let [x, y, z] = self.step_from(pos.x(), pos.y(), pos.z())?;
+        LocalVoxelPos::new(x, y, z)
+    }
+
+    /// Возвращает `None`, если соседний блок лежит за пределами чанка.
+    fn neighbor_block(&self, pos: LocalBlockPos) -> Option<LocalBlockPos> {
+        let [x, y, z] = self.step_from(pos.x(), pos.y(), pos.z())?;
+        LocalBlockPos::new(x, y, z)
     }
 }
 
@@ -49,14 +61,20 @@ pub(super) struct MeshData {
 }
 
 /// Строит общий меш в локальных координатах чанка. Если граней нет, возвращает `None`.
-/// Пока считаем все блоки непрозрачными и сохраняем грани на стыках разных блоков.
+/// Пока считаем все блоки непрозрачными и сохраняем грани на стыках с частичными блоками.
 pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
     let mut data = MeshData::default();
     for (pos, block) in chunk.iter_blocks() {
         let origin = Vec3::new(f32::from(pos.x()), f32::from(pos.y()), f32::from(pos.z()));
         let mask = block.mask();
         if mask.is_full() {
-            data.push_full_block(origin);
+            for face in &FACES {
+                let neighbor = face.neighbor_block(pos).and_then(|pos| chunk.get(pos));
+                if neighbor.is_some_and(|block| block.mask().is_full()) {
+                    continue;
+                }
+                data.push_face(origin, 1.0, face);
+            }
             continue;
         }
 
@@ -68,7 +86,8 @@ pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
             ) * VOXEL_SIZE;
             let voxel_origin = origin + offset;
             for face in &FACES {
-                if face.neighbor(voxel).is_some_and(|pos| mask.is_filled(pos)) {
+                let neighbor = face.neighbor_voxel(voxel);
+                if neighbor.is_some_and(|pos| mask.is_filled(pos)) {
                     continue;
                 }
                 data.push_face(voxel_origin, VOXEL_SIZE, face);
@@ -79,12 +98,6 @@ pub(super) fn opaque_chunk(chunk: &Chunk) -> Option<MeshData> {
 }
 
 impl MeshData {
-    fn push_full_block(&mut self, origin: Vec3) {
-        for face in &FACES {
-            self.push_face(origin, 1.0, face);
-        }
-    }
-
     fn push_face(&mut self, origin: Vec3, size: f32, face: &Face) {
         // Нормаль вычисляем по единичным рёбрам до масштабирования.
         let normal = face.u.cross(face.v);
@@ -115,7 +128,17 @@ impl From<MeshData> for Mesh {
 #[cfg(test)]
 mod tests {
     use super::{Chunk, Indices, Mesh, PrimitiveTopology, Vec3, opaque_chunk};
-    use vs_world::{BlockRegistry, BlockState, BlockType, LocalBlockPos, LocalVoxelPos, VoxelMask};
+    use vs_world::{
+        BlockRegistry, BlockState, BlockType, CHUNK_EDGE, LocalBlockPos, LocalVoxelPos, VoxelMask,
+    };
+
+    fn registry() -> BlockRegistry {
+        BlockRegistry::new(vec![
+            BlockType { key: "vs:stone" },
+            BlockType { key: "vs:wood" },
+        ])
+        .unwrap()
+    }
 
     #[test]
     fn empty_chunk_has_no_mesh() {
@@ -123,8 +146,7 @@ mod tests {
     }
 
     fn two_voxel_mesh(a: [u8; 3], b: [u8; 3]) -> Mesh {
-        let registry = BlockRegistry::new(vec![BlockType { key: "vs:stone" }]).unwrap();
-        let stone = registry.id("vs:stone").unwrap();
+        let stone = registry().id("vs:stone").unwrap();
         let mut mask = VoxelMask::EMPTY;
         for [x, y, z] in [a, b] {
             mask.set_filled(LocalVoxelPos::new(x, y, z).unwrap(), true);
@@ -137,21 +159,74 @@ mod tests {
         Mesh::from(opaque_chunk(&chunk).unwrap())
     }
 
+    fn assert_adjacent_cubes(mesh: &Mesh, axis: usize, shared_plane: f32) {
+        assert_eq!(mesh.indices().unwrap().len(), 10 * 6, "Axis {axis}");
+        for triangle in mesh.triangles().unwrap() {
+            assert!(
+                !triangle.vertices.iter().all(|p| p[axis] == shared_plane),
+                "Internal triangle on axis {axis}"
+            );
+        }
+    }
+
     #[test]
     fn adjacent_voxels_omit_both_faces_on_the_shared_plane() {
         for axis in 0..3 {
             let mut neighbor = [1, 1, 1];
             neighbor[axis] = 2;
             let mesh = two_voxel_mesh([1, 1, 1], neighbor);
-            assert_eq!(mesh.indices().unwrap().len(), 10 * 6, "Axis {axis}");
-            // При любом направлении соседства общая плоскость проходит на отметке 0,5 м.
-            for triangle in mesh.triangles().unwrap() {
-                assert!(
-                    !triangle.vertices.iter().all(|p| p[axis] == 0.5),
-                    "Internal triangle on axis {axis}"
-                );
+            assert_adjacent_cubes(&mesh, axis, 0.5);
+        }
+    }
+
+    #[test]
+    fn adjacent_full_blocks_of_different_types_omit_both_shared_faces() {
+        let registry = registry();
+        let stone = BlockState::full(registry.id("vs:stone").unwrap());
+        let wood = BlockState::full(registry.id("vs:wood").unwrap());
+        for axis in 0..3 {
+            let mut neighbor = [1, 1, 1];
+            neighbor[axis] = 2;
+            let [x, y, z] = neighbor;
+            let mut chunk = Chunk::new();
+            chunk.set(LocalBlockPos::new(1, 1, 1).unwrap(), Some(stone));
+            chunk.set(LocalBlockPos::new(x, y, z).unwrap(), Some(wood));
+            let mesh = Mesh::from(opaque_chunk(&chunk).unwrap());
+            assert_adjacent_cubes(&mesh, axis, 2.0);
+        }
+    }
+
+    #[test]
+    fn solid_chunk_has_only_six_outer_surfaces() {
+        let stone = BlockState::full(registry().id("vs:stone").unwrap());
+        let mut chunk = Chunk::new();
+        for y in 0..CHUNK_EDGE {
+            for z in 0..CHUNK_EDGE {
+                for x in 0..CHUNK_EDGE {
+                    chunk.set(LocalBlockPos::new(x, y, z).unwrap(), Some(stone));
+                }
             }
         }
+
+        // Проверяем площадь каждой стороны независимо от разбиения на прямоугольники.
+        let mesh = Mesh::from(opaque_chunk(&chunk).unwrap());
+        let edge = f32::from(CHUNK_EDGE);
+        let mut areas = [[0.0; 2]; 3];
+        for triangle in mesh.triangles().unwrap() {
+            let [a, b, c] = triangle.vertices;
+            // У осевой грани ненулевая компонента задаёт площадь треугольника и знак нормали.
+            let area = (b - a).cross(c - a) * 0.5;
+            for (axis, sides) in areas.iter_mut().enumerate() {
+                if area[axis] == 0.0 {
+                    continue;
+                }
+                let positive = area[axis] > 0.0;
+                let plane = if positive { edge } else { 0.0 };
+                assert!(triangle.vertices.iter().all(|p| p[axis] == plane));
+                sides[usize::from(positive)] += area[axis].abs();
+            }
+        }
+        assert_eq!(areas, [[edge * edge; 2]; 3]);
     }
 
     #[test]
@@ -171,10 +246,10 @@ mod tests {
 
     #[test]
     fn mixed_chunk_has_outward_faces_at_both_scales() {
-        let registry = BlockRegistry::new(vec![BlockType { key: "vs:stone" }]).unwrap();
-        let stone = registry.id("vs:stone").unwrap();
+        let stone = registry().id("vs:stone").unwrap();
         let mut chunk = Chunk::new();
-        for (x, y, z) in [(0, 0, 0), (4, 9, 15)] {
+        // Частичный блок под вторым кубом не касается его нижней грани.
+        for (x, y, z) in [(0, 0, 0), (15, 3, 7)] {
             let pos = LocalBlockPos::new(x, y, z).unwrap();
             chunk.set(pos, Some(BlockState::full(stone)));
         }
@@ -198,7 +273,7 @@ mod tests {
             (Vec3::splat(0.5), 1.0),
             (Vec3::new(15.125, 2.125, 7.125), 0.25),
             (Vec3::new(15.875, 2.375, 7.625), 0.25),
-            (Vec3::new(4.5, 9.5, 15.5), 1.0),
+            (Vec3::new(15.5, 3.5, 7.5), 1.0),
         ];
         assert_eq!(positions.len(), cubes.len() * 24);
         assert_eq!(normals.len(), cubes.len() * 24);
