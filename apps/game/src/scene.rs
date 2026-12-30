@@ -1,16 +1,18 @@
 mod chunk_meshes;
-mod load_area;
+mod load_anchor;
 mod loading;
 #[cfg(test)]
 mod tests;
 
-use crate::camera::CameraControlSystems;
+use crate::camera::{CameraControlSystems, ControlledCamera};
 use bevy::prelude::{
-    App, Commands, Deref, DerefMut, DirectionalLight, GlobalAmbientLight, IntoScheduleConfigs,
-    IntoSystem, Plugin, Resource, Startup, Transform, Update, Vec3,
+    App, Changed, Commands, Deref, DerefMut, DetectChangesMut, DirectionalLight, Entity,
+    GlobalAmbientLight, IntoScheduleConfigs, IntoSystem, Plugin, Resource, Single, Startup,
+    Transform, Update, Vec3, With,
 };
 use chunk_meshes::{ChunkMeshEntities, setup_chunk_materials, sync_chunk_meshes};
-pub(super) use load_area::chunk_at;
+use load_anchor::ChunkLoadAnchor;
+pub(super) use load_anchor::chunk_at;
 use loading::{setup_demo_world, sync_world_chunks};
 use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, VoxelWorlds, WorldId};
 use vs_worldgen::HeightField;
@@ -40,8 +42,11 @@ impl Plugin for VoxelScenePlugin {
             )
             .add_systems(
                 Update,
-                sync_world_chunks
-                    .pipe(sync_chunk_meshes)
+                (
+                    update_camera_load_anchor,
+                    sync_world_chunks.pipe(sync_chunk_meshes),
+                )
+                    .chain()
                     .after(CameraControlSystems),
             );
     }
@@ -51,6 +56,32 @@ pub(super) fn initial_camera_transform() -> Transform {
     let half_edge = f32::from(CHUNK_EDGE) * 0.5;
     let center = Vec3::new(half_edge, 128.0, half_edge);
     Transform::from_translation(center + Vec3::new(64.0, 72.0, 64.0)).looking_at(center, Vec3::Y)
+}
+
+type CameraTransformChanged = (With<ControlledCamera>, Changed<Transform>);
+
+fn update_camera_load_anchor(
+    mut commands: Commands,
+    camera: Single<(Entity, &Transform, Option<&mut ChunkLoadAnchor>), CameraTransformChanged>,
+) {
+    let (entity, transform, anchor) = camera.into_inner();
+    let Some(center) = chunk_at(transform.translation) else {
+        // В полёте сохраняем последний корректный якорь до возвращения камеры.
+        assert!(
+            anchor.is_some(),
+            "Initial camera position outside the world grid"
+        );
+        return;
+    };
+
+    if let Some(mut anchor) = anchor {
+        // Поворот и перемещение внутри колонны тоже меняют Transform.
+        anchor.set_if_neq(anchor.with_center(center));
+    } else {
+        commands
+            .entity(entity)
+            .insert(ChunkLoadAnchor::around(DEMO_WORLD_ID, center, LOAD_RADIUS));
+    }
 }
 
 fn setup_lighting(mut commands: Commands) {

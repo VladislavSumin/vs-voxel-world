@@ -1,9 +1,8 @@
 use super::{
-    BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, STONE,
-    load_area::{ChunkChanges, ChunkLoadArea, chunk_at},
+    BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LoadedWorlds, STONE,
+    load_anchor::{ChunkChanges, ChunkLoadAnchor},
 };
-use crate::camera::ControlledCamera;
-use bevy::prelude::{Commands, Res, ResMut, Single, Transform, With};
+use bevy::prelude::{Changed, Local, Res, ResMut, Single};
 use vs_world::VoxelWorld;
 use vs_worldgen::TerrainGenerator;
 
@@ -14,32 +13,36 @@ pub(super) fn setup_demo_world(mut worlds: ResMut<LoadedWorlds>) {
     );
 }
 
+/// Обслуживаем один постоянный якорь. В `Local` хранится его последнее значение,
+/// для которого система уже применила все изменения к мирам.
 pub(super) fn sync_world_chunks(
-    mut commands: Commands,
-    camera: Single<&Transform, With<ControlledCamera>>,
-    previous: Option<Res<ChunkLoadArea>>,
+    anchor: Single<&ChunkLoadAnchor, Changed<ChunkLoadAnchor>>,
+    mut previous: Local<Option<ChunkLoadAnchor>>,
     blocks: Res<BlockTypes>,
     mut worlds: ResMut<LoadedWorlds>,
 ) -> Option<ChunkChanges> {
-    let Some(center) = chunk_at(camera.translation) else {
-        // В полёте сохраняем последнюю корректную область до возвращения камеры.
-        assert!(
-            previous.is_some(),
-            "Initial camera position outside the world grid"
-        );
-        return None;
-    };
-    let current = ChunkLoadArea::around(center, LOAD_RADIUS);
-    let changes = current.changes_from(previous.map(|area| *area))?;
+    let current = *anchor.into_inner();
+    let changes = current.changes_from(*previous)?;
 
-    let world = worlds.get_mut(DEMO_WORLD_ID).expect("Missing demo world");
+    let from = changes.unloaded_world;
+    let to = changes.loaded_world;
+    // До выгрузки прежней области убеждаемся, что новый мир уже создан.
+    if from != to {
+        assert!(worlds.get(to).is_some(), "Missing world {to:?}");
+    }
+    let world = worlds
+        .get_mut(from)
+        .unwrap_or_else(|| panic!("Missing world {from:?}"));
     for &pos in &changes.unloaded {
         assert!(
             world.remove_chunk(pos).is_some(),
-            "Missing demo chunk at {pos:?}"
+            "Missing chunk at {pos:?} in {from:?}"
         );
     }
 
+    let world = worlds
+        .get_mut(to)
+        .unwrap_or_else(|| panic!("Missing world {to:?}"));
     let generator = TerrainGenerator {
         ground: blocks.id(STONE.key).expect("Missing demo stone block"),
         height_field: DEMO_HEIGHT_FIELD,
@@ -49,9 +52,9 @@ pub(super) fn sync_world_chunks(
         let chunk = generator.generate(pos);
         assert!(
             world.try_insert_chunk(pos, chunk).is_ok(),
-            "Duplicate demo chunk at {pos:?}"
+            "Duplicate chunk at {pos:?} in {to:?}"
         );
     }
-    commands.insert_resource(current);
+    *previous = Some(current);
     Some(changes)
 }

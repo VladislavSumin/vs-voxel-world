@@ -1,4 +1,4 @@
-use super::{DEMO_WORLD_ID, LoadedWorlds, load_area::ChunkChanges};
+use super::{LoadedWorlds, load_anchor::ChunkChanges};
 use crate::meshing;
 use bevy::{
     platform::collections::{HashMap, hash_map::Entry},
@@ -44,19 +44,24 @@ pub(super) fn sync_chunk_meshes(
         return;
     };
     for pos in changes.unloaded {
-        if let Some(entity) = entities.remove(&(DEMO_WORLD_ID, pos)) {
+        if let Some(entity) = entities.remove(&(changes.unloaded_world, pos)) {
             commands.entity(entity).despawn();
         }
     }
 
-    let world = worlds.get(DEMO_WORLD_ID).expect("Missing demo world");
+    let world_id = changes.loaded_world;
+    let world = worlds
+        .get(world_id)
+        .unwrap_or_else(|| panic!("Missing world {world_id:?}"));
     for pos in changes.loaded {
-        let chunk = world.get_chunk(pos).expect("Missing demo chunk");
+        let chunk = world
+            .get_chunk(pos)
+            .unwrap_or_else(|| panic!("Missing chunk at {pos:?} in {world_id:?}"));
         let neighbors = meshing::ChunkNeighbors::from_world(world, pos);
         let Some(data) = meshing::opaque_chunk(chunk, &neighbors) else {
             continue;
         };
-        let address = (DEMO_WORLD_ID, pos);
+        let address = (world_id, pos);
         let Entry::Vacant(entry) = entities.entry(address) else {
             panic!("Duplicate chunk mesh at {address:?}");
         };

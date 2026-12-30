@@ -1,5 +1,5 @@
-use bevy::prelude::{Resource, Vec3};
-use vs_world::{BlockPos, ChunkPos};
+use bevy::prelude::{Component, Vec3};
+use vs_world::{BlockPos, ChunkPos, WorldId};
 
 // При высотах 120–136 м верхний блок грунта и первая ячейка воздуха
 // над ним всегда попадают в эти два слоя чанков.
@@ -21,27 +21,35 @@ pub(crate) fn chunk_at(position: Vec3) -> Option<ChunkPos> {
     Some(chunk)
 }
 
-/// Квадрат колонн вокруг камеры. Высота камеры на выбор слоёв поверхности не влияет.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ChunkLoadArea {
+/// Удерживает в памяти квадрат колонн выбранного мира независимо от высоты центра.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ChunkLoadAnchor {
+    world: WorldId,
     center_x: i32,
     center_z: i32,
     radius: u16,
 }
 
-/// Чанки, которые вошли в область загрузки или вышли из неё за один кадр.
+/// При смене мира списки загрузки и выгрузки относятся к разным мирам.
 pub(super) struct ChunkChanges {
+    pub(super) loaded_world: WorldId,
     pub(super) loaded: Vec<ChunkPos>,
+    pub(super) unloaded_world: WorldId,
     pub(super) unloaded: Vec<ChunkPos>,
 }
 
-impl ChunkLoadArea {
-    pub(super) fn around(center: ChunkPos, radius: u16) -> Self {
+impl ChunkLoadAnchor {
+    pub(super) fn around(world: WorldId, center: ChunkPos, radius: u16) -> Self {
         Self {
+            world,
             center_x: center.x(),
             center_z: center.z(),
             radius,
         }
+    }
+
+    pub(super) fn with_center(self, center: ChunkPos) -> Self {
+        Self::around(self.world, center, self.radius)
     }
 
     /// Возвращает разницу областей или `None`, если область не изменилась.
@@ -49,7 +57,9 @@ impl ChunkLoadArea {
     pub(super) fn changes_from(self, previous: Option<Self>) -> Option<ChunkChanges> {
         let Some(previous) = previous else {
             return Some(ChunkChanges {
+                loaded_world: self.world,
                 loaded: self.positions().collect(),
+                unloaded_world: self.world,
                 unloaded: Vec::new(),
             });
         };
@@ -58,12 +68,18 @@ impl ChunkLoadArea {
         }
 
         Some(ChunkChanges {
+            loaded_world: self.world,
             loaded: self.positions_outside(previous),
+            unloaded_world: previous.world,
             unloaded: previous.positions_outside(self),
         })
     }
 
     fn positions_outside(self, other: Self) -> Vec<ChunkPos> {
+        // Даже при совпадении координат у разных миров нет общих чанков.
+        if self.world != other.world {
+            return self.positions().collect();
+        }
         self.positions()
             .filter(|&pos| !other.contains(pos))
             .collect()
@@ -92,8 +108,10 @@ impl ChunkLoadArea {
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockPos, ChunkLoadArea, ChunkPos, Vec3, chunk_at};
+    use super::{BlockPos, ChunkLoadAnchor, ChunkPos, Vec3, WorldId, chunk_at};
     use bevy::platform::collections::HashSet;
+
+    const WORLD: WorldId = WorldId::new(1).unwrap();
 
     #[test]
     fn chunk_at_floors_coordinates_at_chunk_boundaries() {
@@ -124,10 +142,10 @@ mod tests {
     }
 
     #[test]
-    fn load_area_covers_each_surface_chunk_once_at_any_camera_height() {
+    fn anchor_covers_each_surface_chunk_once_at_any_height() {
         let center = ChunkPos::new(-4, 12, 2).unwrap();
-        let area = ChunkLoadArea::around(center, 1);
-        let below = ChunkLoadArea::around(ChunkPos::new(-4, -1, 2).unwrap(), 1);
+        let area = ChunkLoadAnchor::around(WORLD, center, 1);
+        let below = area.with_center(ChunkPos::new(-4, -1, 2).unwrap());
         assert!(below.changes_from(Some(area)).is_none());
         assert!(!area.contains(center));
         let mut seen = HashSet::new();
@@ -139,7 +157,7 @@ mod tests {
         }
         assert_eq!(seen.len(), 18);
 
-        let column = ChunkLoadArea::around(center, 0);
+        let column = ChunkLoadAnchor::around(WORLD, center, 0);
         assert_eq!(
             column.positions().collect::<Vec<_>>(),
             [
@@ -150,8 +168,8 @@ mod tests {
     }
 
     #[test]
-    fn moving_load_area_changes_only_chunks_outside_the_overlap() {
-        let area = |x, z| ChunkLoadArea::around(ChunkPos::new(x, 12, z).unwrap(), 1);
+    fn moving_anchor_changes_only_chunks_outside_the_overlap() {
+        let area = |x, z| ChunkLoadAnchor::around(WORLD, ChunkPos::new(x, 12, z).unwrap(), 1);
         let (corner, _) = BlockPos::new(i32::MIN, 0, i32::MAX).split();
         let edge = area(corner.x(), corner.z());
         let inside = area(corner.x() + 1, corner.z() - 1);
@@ -178,9 +196,9 @@ mod tests {
     }
 
     #[test]
-    fn load_area_clips_columns_at_the_world_edges() {
+    fn anchor_clips_columns_at_the_world_edges() {
         let (corner, _) = BlockPos::new(i32::MIN, 0, i32::MAX).split();
-        let area = ChunkLoadArea::around(corner, 1);
+        let area = ChunkLoadAnchor::around(WORLD, corner, 1);
         // В углу сетки из квадрата 3 × 3 остаются четыре колонны.
         let positions: HashSet<_> = area.positions().collect();
         assert_eq!(positions.len(), 8);

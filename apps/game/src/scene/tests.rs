@@ -2,7 +2,7 @@ use super::{
     BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, VoxelScenePlugin,
     chunk_meshes::ChunkMeshEntities,
     initial_camera_transform,
-    load_area::{ChunkLoadArea, chunk_at},
+    load_anchor::{ChunkLoadAnchor, chunk_at},
 };
 use crate::{
     camera::{CameraControlPlugin, ControlledCamera},
@@ -13,33 +13,56 @@ use bevy::{
     input::InputPlugin,
     platform::collections::HashSet,
     prelude::{
-        App, Assets, Entity, GlobalTransform, Mesh, Mesh3d, MeshMaterial3d, PostStartup, Single,
-        StandardMaterial, Transform, TransformPlugin, Vec3, With,
+        App, Assets, DetectChanges, Entity, GlobalTransform, Mesh, Mesh3d, MeshMaterial3d,
+        PostStartup, Ref, Single, StandardMaterial, Transform, TransformPlugin, Vec3, With,
     },
     time::TimePlugin,
 };
-use vs_world::{BlockPos, CHUNK_EDGE, ChunkPos};
+use vs_world::{BlockPos, CHUNK_EDGE, ChunkPos, VoxelWorld, WorldId};
+
+fn scene_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((TransformPlugin, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .add_plugins(VoxelScenePlugin);
+    app
+}
 
 fn demo_app() -> App {
-    let mut app = App::new();
+    let mut app = scene_app();
     app.add_plugins((
         window_plugin(),
         TimePlugin,
         InputPlugin,
-        TransformPlugin,
-        AssetPlugin::default(),
-    ))
-    .init_asset::<Mesh>()
-    .init_asset::<StandardMaterial>()
-    .add_plugins((VoxelScenePlugin, CameraControlPlugin));
+        CameraControlPlugin,
+    ));
     app
 }
 
-fn fly_to(app: &mut App, position: Vec3) {
+fn add_second_world(app: &mut App) -> WorldId {
+    let id = WorldId::new(2).unwrap();
+    let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
+    assert!(worlds.try_insert(id, VoxelWorld::new()).is_ok());
+    id
+}
+
+fn camera_entity(app: &mut App) -> Entity {
     let world = app.world_mut();
     world
-        .query_filtered::<&mut Transform, With<ControlledCamera>>()
-        .single_mut(world)
+        .query_filtered::<Entity, With<ControlledCamera>>()
+        .single(world)
+        .unwrap()
+}
+
+fn load_anchor(app: &App, entity: Entity) -> Ref<'_, ChunkLoadAnchor> {
+    app.world().entity(entity).get_ref().unwrap()
+}
+
+fn fly_to(app: &mut App, position: Vec3) {
+    let camera = camera_entity(app);
+    app.world_mut()
+        .get_mut::<Transform>(camera)
         .unwrap()
         .translation = position;
     app.update();
@@ -51,9 +74,9 @@ fn surface_block(x: i32, z: i32) -> BlockPos {
 }
 
 // Храним только идентификаторы, чтобы сам тест не удерживал меш после выгрузки.
-fn chunk_mesh(app: &App, pos: ChunkPos) -> (Entity, AssetId<Mesh>) {
+fn chunk_mesh(app: &App, world_id: WorldId, pos: ChunkPos) -> (Entity, AssetId<Mesh>) {
     let world = app.world();
-    let entity = world.resource::<ChunkMeshEntities>()[&(DEMO_WORLD_ID, pos)];
+    let entity = world.resource::<ChunkMeshEntities>()[&(world_id, pos)];
     (entity, world.get::<Mesh3d>(entity).unwrap().0.id())
 }
 
@@ -69,25 +92,34 @@ fn moving_the_camera_preserves_edits_and_meshes_in_the_overlap() {
         },
     );
     app.update();
-    let area = ChunkLoadArea::around(ChunkPos::new(-2, 12, 2).unwrap(), LOAD_RADIUS);
-    assert_eq!(*app.world().resource::<ChunkLoadArea>(), area);
+    let camera = camera_entity(&mut app);
+    let center = ChunkPos::new(-2, 12, 2).unwrap();
+    let initial = ChunkLoadAnchor::around(DEMO_WORLD_ID, center, LOAD_RADIUS);
+    assert_eq!(*load_anchor(&app, camera), initial);
+    let changed_at = load_anchor(&app, camera).last_changed();
     let pos = surface_block(-17, 32);
     let (chunk, _) = pos.split();
-    let mesh = chunk_mesh(&app, chunk);
+    let mesh = chunk_mesh(&app, DEMO_WORLD_ID, chunk);
     let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
     let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
     let stone = world.get_block(pos).unwrap().unwrap();
     world.set_block(pos, None).unwrap();
 
+    app.world_mut()
+        .get_mut::<Transform>(camera)
+        .unwrap()
+        .rotate_y(0.25);
+    app.update();
+    assert_eq!(load_anchor(&app, camera).last_changed(), changed_at);
     fly_to(&mut app, Vec3::new(-17.0, 300.0, 33.0));
-    assert_eq!(*app.world().resource::<ChunkLoadArea>(), area);
+    assert_eq!(load_anchor(&app, camera).last_changed(), changed_at);
     fly_to(&mut app, Vec3::new(i32::MAX as f32, 300.0, 33.0));
-    assert_eq!(*app.world().resource::<ChunkLoadArea>(), area);
+    assert_eq!(load_anchor(&app, camera).last_changed(), changed_at);
 
     fly_to(&mut app, Vec3::new(-16.0, 300.0, 33.0));
-    let shifted = ChunkLoadArea::around(ChunkPos::new(-1, 18, 2).unwrap(), LOAD_RADIUS);
-    assert_eq!(*app.world().resource::<ChunkLoadArea>(), shifted);
-    assert_eq!(chunk_mesh(&app, chunk), mesh);
+    let shifted = initial.with_center(ChunkPos::new(-1, 18, 2).unwrap());
+    assert_eq!(*load_anchor(&app, camera), shifted);
+    assert_eq!(chunk_mesh(&app, DEMO_WORLD_ID, chunk), mesh);
     let blocks = app.world().resource::<BlockTypes>();
     assert_eq!(blocks.get(stone.block_type()).unwrap().key, "vs:stone");
     let worlds = app.world().resource::<LoadedWorlds>();
@@ -96,6 +128,75 @@ fn moving_the_camera_preserves_edits_and_meshes_in_the_overlap() {
     for chunk_pos in shifted.positions() {
         assert!(world.get_chunk(chunk_pos).is_some(), "{chunk_pos:?}");
     }
+}
+
+#[test]
+fn changing_radius_updates_chunks_while_the_camera_is_stationary() {
+    let mut app = demo_app();
+    app.update();
+    let camera = camera_entity(&mut app);
+    let start = initial_camera_transform().translation;
+    let center = chunk_at(start).unwrap();
+    let next = start + Vec3::X * f32::from(CHUNK_EDGE);
+    let neighbor = chunk_at(next).unwrap();
+    let column = ChunkLoadAnchor::around(DEMO_WORLD_ID, neighbor, 0);
+
+    for (radius, loaded) in [(0, false), (1, true)] {
+        let anchor = ChunkLoadAnchor::around(DEMO_WORLD_ID, center, radius);
+        app.world_mut().entity_mut(camera).insert(anchor);
+        app.update();
+
+        let worlds = app.world().resource::<LoadedWorlds>();
+        let world = worlds.get(DEMO_WORLD_ID).unwrap();
+        for pos in column.positions() {
+            assert_eq!(world.get_chunk(pos).is_some(), loaded, "{pos:?}");
+        }
+    }
+
+    // В том же кадре меняем мир и перемещаем камеру. Меняется только центр нового якоря.
+    let other = add_second_world(&mut app);
+    app.world_mut()
+        .entity_mut(camera)
+        .insert(ChunkLoadAnchor::around(other, center, 1));
+    fly_to(&mut app, next);
+    assert_eq!(
+        *load_anchor(&app, camera),
+        ChunkLoadAnchor::around(other, neighbor, 1)
+    );
+}
+
+#[test]
+fn anchor_without_camera_switches_worlds_at_the_same_coordinates() {
+    let mut app = scene_app();
+    let other = add_second_world(&mut app);
+
+    let (pos, _) = surface_block(-1, 16).split();
+    let initial = ChunkLoadAnchor::around(DEMO_WORLD_ID, pos, 0);
+    let entity = app.world_mut().spawn(initial).id();
+    app.update();
+    let (old_entity, old_mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
+
+    app.world_mut()
+        .entity_mut(entity)
+        .insert(ChunkLoadAnchor::around(other, pos, 0));
+    app.update();
+
+    let world = app.world();
+    let worlds = world.resource::<LoadedWorlds>();
+    let previous = worlds.get(DEMO_WORLD_ID).unwrap();
+    let current = worlds.get(other).unwrap();
+    let entities = world.resource::<ChunkMeshEntities>();
+    for chunk in initial.positions() {
+        assert!(previous.get_chunk(chunk).is_none());
+        assert!(current.get_chunk(chunk).is_some());
+        assert!(!entities.contains_key(&(DEMO_WORLD_ID, chunk)));
+    }
+    assert!(world.get_entity(old_entity).is_err());
+    let (_, new_mesh) = chunk_mesh(&app, other, pos);
+    app.update();
+    let meshes = app.world().resource::<Assets<Mesh>>();
+    assert!(!meshes.contains(old_mesh));
+    assert!(meshes.contains(new_mesh));
 }
 
 #[test]
@@ -116,7 +217,7 @@ fn flying_back_and_forth_unloads_chunks_and_reuses_materials() {
 
     for (destination, leaving_x) in [(shifted, left), (start, right)].repeat(2) {
         let (pos, _) = surface_block(leaving_x * edge, center.z() * edge).split();
-        let (entity, mesh) = chunk_mesh(&app, pos);
+        let (entity, mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
 
         fly_to(&mut app, destination);
         let world = app.world();
