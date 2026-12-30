@@ -1,6 +1,6 @@
 # Генерация мира
 
-[`FlatGenerator`](../crates/world/src/generation.rs) из `vs-world` создаёт по одному [чанку](chunks.md#сетка-чанков) плоского рельефа. Он работает без Bevy, камеры и загруженных соседей. Для [демонстрационной сцены](client.md#демонстрационная-сцена) клиент запрашивает два слоя чанков около поверхности на высоте 128 м.
+[`FlatGenerator`](../crates/worldgen/src/flat.rs) из `vs-worldgen` создаёт по одному [чанку](chunks.md#сетка-чанков) плоского рельефа. Он работает с типами `vs-world` без Bevy, камеры и загруженных соседей. Для [демонстрационной сцены](client.md#демонстрационная-сцена) клиент запрашивает два слоя чанков около поверхности на высоте 128 м.
 
 ## Плоский генератор
 
@@ -22,7 +22,8 @@
 Генератор возвращает готовый `Chunk` во владение вызывающему коду. Тот решает, когда и в какой [`VoxelWorld`](chunks.md#хранилище-чанков-одного-мира) его вставить. Для вставки используем те же координаты, по которым построили чанк.
 
 ```rust
-use vs_world::{BlockPos, BlockRegistry, BlockState, BlockType, ChunkPos, FlatGenerator, VoxelWorld};
+use vs_world::{BlockPos, BlockRegistry, BlockState, BlockType, ChunkPos, VoxelWorld};
+use vs_worldgen::FlatGenerator;
 
 let registry = BlockRegistry::new(vec![BlockType { key: "vs:stone" }]).unwrap();
 let stone = registry.id("vs:stone").unwrap();

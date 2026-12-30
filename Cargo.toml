@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/game",
     "crates/world",
+    "crates/worldgen",
 ]
 default-members = ["apps/game"]
 
@@ -15,6 +16,7 @@ bevy = { version = "0.20.1", default-features = false }
 foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
 thiserror = "2.0.24"
 vs-world = { path = "crates/world" }
+vs-worldgen = { path = "crates/worldgen" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

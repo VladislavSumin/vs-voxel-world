@@ -3,7 +3,8 @@ use bevy::prelude::{
     Assets, Color, Commands, DirectionalLight, GlobalAmbientLight, IVec3, Mesh, Mesh3d,
     MeshMaterial3d, ResMut, StandardMaterial, Transform, Vec3,
 };
-use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, FlatGenerator, VoxelWorld};
+use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld};
+use vs_worldgen::FlatGenerator;
 
 const GROUND_HEIGHT: u16 = 128;
 

@@ -1,0 +1,10 @@
+[package]
+name = "vs-worldgen"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+vs-world.workspace = true
+
+[lints]
+workspace = true

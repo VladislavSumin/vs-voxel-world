@@ -1,9 +1,9 @@
-use crate::{BlockState, BlockTypeId, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos};
+use vs_world::{BlockState, BlockTypeId, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos};
 
 /// Генератор плоского мира с грунтом от нулевой отметки до заданной высоты.
 ///
 /// Каждый чанк строится независимо от соседей и порядка запросов.
-/// Вызывающий код решает, когда добавить результат в [мир](crate::VoxelWorld).
+/// Вызывающий код решает, когда добавить результат в [мир](vs_world::VoxelWorld).
 pub struct FlatGenerator {
     /// Тип блока грунта из реестра целевого мира.
     pub ground: BlockTypeId,
@@ -40,7 +40,7 @@ impl FlatGenerator {
 #[cfg(test)]
 mod tests {
     use super::FlatGenerator;
-    use crate::{
+    use vs_world::{
         BlockPos, BlockRegistry, BlockState, BlockType, BlockTypeId, CHUNK_EDGE, ChunkPos,
     };
 
