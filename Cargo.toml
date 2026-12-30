@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/game",
     "crates/world",
+    "crates/world-streaming",
     "crates/worldgen",
 ]
 default-members = ["apps/game"]
@@ -17,6 +18,7 @@ foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
 opensimplex2 = "1.1.0"
 thiserror = "2.0.24"
 vs-world = { path = "crates/world" }
+vs-world-streaming = { path = "crates/world-streaming" }
 vs-worldgen = { path = "crates/worldgen" }
 
 [workspace.lints.rust]

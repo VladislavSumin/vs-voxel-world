@@ -16,6 +16,7 @@ bevy = { workspace = true, features = [
     "default_font",
 ] }
 vs-world.workspace = true
+vs-world-streaming.workspace = true
 vs-worldgen.workspace = true
 
 [lints]

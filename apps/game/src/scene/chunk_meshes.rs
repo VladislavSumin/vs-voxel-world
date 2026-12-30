@@ -1,4 +1,4 @@
-use super::{LoadedWorlds, loading::ChunkChanges};
+use super::LoadedWorlds;
 use crate::meshing;
 use bevy::{
     platform::collections::{HashMap, HashSet, hash_map::Entry},
@@ -8,6 +8,7 @@ use bevy::{
     },
 };
 use vs_world::{CHUNK_EDGE, ChunkPos, CubeFace, VoxelWorlds, WorldId};
+use vs_world_streaming::ChunkChanges;
 
 #[derive(Resource, Deref)]
 pub(super) struct ChunkMaterials([Handle<StandardMaterial>; 2]);

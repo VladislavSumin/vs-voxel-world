@@ -4516,6 +4516,7 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "vs-world",
+ "vs-world-streaming",
  "vs-worldgen",
 ]
 
@@ -4525,6 +4526,15 @@ version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "vs-world-streaming"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "vs-world",
+ "vs-worldgen",
 ]
 
 [[package]]

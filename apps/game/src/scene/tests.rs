@@ -1,10 +1,8 @@
 use super::{
     BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, STONE,
-    VoxelScenePlugin,
+    VoxelScenePlugin, chunk_at,
     chunk_meshes::{ChunkMeshEntities, sync_chunk_meshes},
     initial_camera_transform,
-    load_anchor::{ChunkLoadAnchor, chunk_at},
-    loading::{ChunkChanges, ChunkLoadQueue},
 };
 use crate::{
     camera::{CameraControlPlugin, ControlledCamera},
@@ -27,6 +25,35 @@ use std::time::{Duration, Instant};
 use vs_world::{
     BlockPos, BlockState, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos, VoxelWorld, WorldId,
 };
+use vs_world_streaming::{ChunkChanges, ChunkLoadAnchor, ChunkLoadQueue};
+
+#[test]
+fn chunk_at_floors_coordinates_at_chunk_boundaries() {
+    for (point, expected) in [
+        (Vec3::new(-16.01, -16.0, -0.01), [-2, -1, -1]),
+        (Vec3::new(0.0, 15.99, 16.0), [0, 0, 1]),
+        (Vec3::new(31.9, -32.01, 48.0), [1, -3, 3]),
+    ] {
+        let pos = chunk_at(point).unwrap();
+        assert_eq!([pos.x(), pos.y(), pos.z()], expected, "{point}");
+    }
+}
+
+#[test]
+fn chunk_at_rejects_invalid_coordinates_before_integer_conversion() {
+    let min = i32::MIN as f32;
+    let end = i32::MAX as f32;
+    assert!(chunk_at(Vec3::new(min, 0.0, end.next_down())).is_some());
+    for point in [
+        Vec3::new(min.next_down(), 0.0, 0.0),
+        Vec3::new(0.0, end, 0.0),
+        Vec3::new(0.0, 0.0, f32::NAN),
+        Vec3::splat(f32::INFINITY),
+        Vec3::splat(f32::NEG_INFINITY),
+    ] {
+        assert_eq!(chunk_at(point), None, "{point}");
+    }
+}
 
 fn scene_app() -> App {
     let mut app = App::new();
@@ -247,51 +274,6 @@ fn changing_radius_updates_chunks_while_the_camera_is_stationary() {
         *load_anchor(&app, camera),
         ChunkLoadAnchor::around(other, neighbor, 1)
     );
-}
-
-#[test]
-fn teleport_discards_unapplied_results_and_loads_only_the_destination() {
-    let mut app = scene_app();
-    let start = ChunkLoadAnchor::around(DEMO_WORLD_ID, ChunkPos::new(0, 0, 0).unwrap(), 2);
-    let center = ChunkPos::new(-12, 0, 3).unwrap();
-    let destination = start.with_center(center);
-    let entity = app.world_mut().spawn(start).id();
-    app.update();
-    assert!(!app.world().resource::<ChunkLoadQueue>().is_empty());
-
-    app.world_mut().entity_mut(entity).insert(destination);
-    app.update();
-    finish_loading(&mut app);
-    let worlds = app.world().resource::<LoadedWorlds>();
-    let world = worlds.get(DEMO_WORLD_ID).unwrap();
-    assert!(start.positions().all(|pos| world.get_chunk(pos).is_none()));
-    assert!(
-        destination
-            .positions()
-            .all(|pos| world.get_chunk(pos).is_some())
-    );
-}
-
-#[test]
-fn generation_preserves_a_chunk_inserted_before_the_result_is_applied() {
-    let mut app = scene_app();
-    let lower = ChunkPos::new(0, 7, 0).unwrap();
-    let upper = ChunkPos::new(0, 8, 0).unwrap();
-    app.world_mut()
-        .spawn(ChunkLoadAnchor::around(DEMO_WORLD_ID, lower, 0));
-    app.update();
-    // Задача уже отправлена, но её результат заберём только при следующем обновлении.
-    assert!(!app.world().resource::<ChunkLoadQueue>().is_empty());
-    let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
-    let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
-    assert!(world.try_insert_chunk(lower, Chunk::new()).is_ok());
-
-    finish_loading(&mut app);
-    let worlds = app.world().resource::<LoadedWorlds>();
-    let world = worlds.get(DEMO_WORLD_ID).unwrap();
-    let inserted = world.get_chunk(lower).unwrap();
-    assert!(inserted.iter_blocks().next().is_none());
-    assert!(world.get_chunk(upper).is_some());
 }
 
 #[test]

@@ -2,6 +2,7 @@ use crate::HeightField;
 use vs_world::{BlockState, BlockTypeId, Chunk, ChunkPos, LocalBlockPos};
 
 /// Генерирует чанки по высоте поверхности независимо от соседей и порядка запросов.
+#[derive(Clone)]
 pub struct TerrainGenerator {
     /// Тип блока грунта из реестра целевого мира.
     pub ground: BlockTypeId,

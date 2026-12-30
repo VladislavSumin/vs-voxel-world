@@ -1,5 +1,5 @@
-use bevy::prelude::{Component, Vec3};
-use vs_world::{BlockPos, ChunkPos, WorldId};
+use bevy::prelude::Component;
+use vs_world::{ChunkPos, WorldId};
 
 // При высотах 120–136 м верхний блок грунта и первая ячейка воздуха
 // над ним всегда попадают в эти два слоя чанков.
@@ -8,25 +8,9 @@ const SURFACE_LAYERS: [i32; 2] = [7, 8];
 /// Позиции чанков поверхности одной колонны снизу вверх.
 pub(super) type ChunkColumn = [ChunkPos; 2];
 
-/// Чанк, в который попадает точка, независимо от загрузки его данных.
-/// Для нечисловых, бесконечных и выходящих за сетку координат возвращает `None`.
-pub(crate) fn chunk_at(position: Vec3) -> Option<ChunkPos> {
-    // В f32 значение i32::MAX округляется до 2³¹. Эту границу нужно исключить
-    // до преобразования в i32, иначе точка попадёт в крайний блок мира.
-    const LIMIT: f32 = -(i32::MIN as f32);
-    let bounds = -LIMIT..LIMIT;
-    if !position.to_array().iter().all(|v| bounds.contains(v)) {
-        return None;
-    }
-
-    let cell = position.floor().as_ivec3();
-    let (chunk, _) = BlockPos::new(cell.x, cell.y, cell.z).split();
-    Some(chunk)
-}
-
 /// Задаёт целевой квадрат колонн выбранного мира независимо от высоты центра.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ChunkLoadAnchor {
+pub struct ChunkLoadAnchor {
     world: WorldId,
     center_x: i32,
     center_z: i32,
@@ -34,7 +18,8 @@ pub(super) struct ChunkLoadAnchor {
 }
 
 impl ChunkLoadAnchor {
-    pub(super) fn around(world: WorldId, center: ChunkPos, radius: u16) -> Self {
+    /// Радиус задаётся в чанках по каждой горизонтальной оси, включая обе границы.
+    pub fn around(world: WorldId, center: ChunkPos, radius: u16) -> Self {
         Self {
             world,
             center_x: center.x(),
@@ -43,8 +28,14 @@ impl ChunkLoadAnchor {
         }
     }
 
-    pub(super) fn with_center(self, center: ChunkPos) -> Self {
+    /// Сдвигает центр по X и Z, сохраняя мир и радиус.
+    pub fn with_center(self, center: ChunkPos) -> Self {
         Self::around(self.world, center, self.radius)
+    }
+
+    /// Перечисляет чанки обоих слоёв поверхности в пределах сетки мира.
+    pub fn positions(self) -> impl Iterator<Item = ChunkPos> {
+        self.columns().flatten()
     }
 
     pub(super) fn world(self) -> WorldId {
@@ -82,46 +73,15 @@ impl ChunkLoadAnchor {
             Some([lower?, upper?])
         })
     }
-
-    pub(super) fn positions(self) -> impl Iterator<Item = ChunkPos> {
-        self.columns().flatten()
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BlockPos, ChunkLoadAnchor, ChunkPos, Vec3, WorldId, chunk_at};
+    use super::ChunkLoadAnchor;
     use bevy::platform::collections::HashSet;
+    use vs_world::{BlockPos, ChunkPos, WorldId};
 
     const WORLD: WorldId = WorldId::new(1).unwrap();
-
-    #[test]
-    fn chunk_at_floors_coordinates_at_chunk_boundaries() {
-        for (point, expected) in [
-            (Vec3::new(-16.01, -16.0, -0.01), [-2, -1, -1]),
-            (Vec3::new(0.0, 15.99, 16.0), [0, 0, 1]),
-            (Vec3::new(31.9, -32.01, 48.0), [1, -3, 3]),
-        ] {
-            let pos = chunk_at(point).unwrap();
-            assert_eq!([pos.x(), pos.y(), pos.z()], expected, "{point}");
-        }
-    }
-
-    #[test]
-    fn chunk_at_rejects_invalid_coordinates_before_integer_conversion() {
-        let min = i32::MIN as f32;
-        let end = i32::MAX as f32;
-        assert!(chunk_at(Vec3::new(min, 0.0, end.next_down())).is_some());
-        for point in [
-            Vec3::new(min.next_down(), 0.0, 0.0),
-            Vec3::new(0.0, end, 0.0),
-            Vec3::new(0.0, 0.0, f32::NAN),
-            Vec3::splat(f32::INFINITY),
-            Vec3::splat(f32::NEG_INFINITY),
-        ] {
-            assert_eq!(chunk_at(point), None, "{point}");
-        }
-    }
 
     #[test]
     fn anchor_covers_each_surface_chunk_once_at_any_height() {
