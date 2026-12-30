@@ -200,7 +200,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn camera_frames_demo_before_and_after_resize() {
+    fn camera_frames_target_area_before_and_after_resize() {
         let mut app = App::new();
         // Запускаем штатный расчёт проекции Bevy без системного окна и видеокарты.
         app.add_plugins((window_plugin(), TransformPlugin))
@@ -210,7 +210,7 @@ mod tests {
             .add_systems(Startup, spawn_camera)
             .add_systems(PostUpdate, camera_system);
         app.update();
-        assert_demo_in_frame(&mut app);
+        assert_target_area_in_frame(&mut app);
 
         let world = app.world_mut();
         let (entity, mut window) = world
@@ -225,10 +225,10 @@ mod tests {
             height: size.y,
         });
         app.update();
-        assert_demo_in_frame(&mut app);
+        assert_target_area_in_frame(&mut app);
     }
 
-    fn assert_demo_in_frame(app: &mut App) {
+    fn assert_target_area_in_frame(app: &mut App) {
         let world = app.world_mut();
         let window = world
             .query_filtered::<&Window, With<PrimaryWindow>>()
@@ -248,6 +248,7 @@ mod tests {
         };
         assert!(project(Vec3::new(8.0, 128.0, 8.0)).abs_diff_eq(size * 0.5, 0.01));
 
+        // Проверяем участок 80 × 80 м вокруг точки, на которую направлена камера.
         for x in [-32.0, 48.0] {
             for z in [-32.0, 48.0] {
                 for y in [120.0, 136.0] {

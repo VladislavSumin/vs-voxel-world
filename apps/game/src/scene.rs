@@ -1,18 +1,24 @@
-use crate::meshing;
+mod load_area;
+
+use crate::{camera::ControlledCamera, meshing};
 use bevy::{
     platform::collections::{HashMap, hash_map::Entry},
     prelude::{
         App, Assets, Color, Commands, Deref, DerefMut, DirectionalLight, Entity,
-        GlobalAmbientLight, IVec3, IntoScheduleConfigs, Mesh, Mesh3d, MeshMaterial3d, Plugin, Res,
-        ResMut, Resource, StandardMaterial, Startup, Transform, Vec3,
+        GlobalAmbientLight, IVec3, IntoScheduleConfigs, Mesh, Mesh3d, MeshMaterial3d, Plugin,
+        PostStartup, Res, ResMut, Resource, Single, StandardMaterial, Startup, Transform, Vec3,
+        With,
     },
 };
+use load_area::ChunkLoadArea;
+pub(super) use load_area::chunk_at;
 use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld, VoxelWorlds, WorldId};
 use vs_worldgen::{HeightField, TerrainGenerator};
 
 const STONE: BlockType = BlockType { key: "vs:stone" };
 const DEMO_WORLD_ID: WorldId = WorldId::new(1).expect("Invalid demo world ID");
 const DEMO_HEIGHT_FIELD: HeightField = HeightField { seed: 42 };
+const LOAD_RADIUS: u16 = 6;
 
 pub(super) struct VoxelScenePlugin;
 
@@ -32,12 +38,10 @@ impl Plugin for VoxelScenePlugin {
         app.init_resource::<LoadedWorlds>()
             .init_resource::<ChunkMeshEntities>()
             .insert_resource(BlockTypes(registry))
+            .add_systems(Startup, setup_lighting)
             .add_systems(
-                Startup,
-                (
-                    (generate_demo_world, spawn_demo_meshes).chain(),
-                    setup_lighting,
-                ),
+                PostStartup,
+                (init_load_area, generate_demo_world, spawn_demo_meshes).chain(),
             );
     }
 }
@@ -48,13 +52,10 @@ pub(super) fn initial_camera_transform() -> Transform {
     Transform::from_translation(center + Vec3::new(64.0, 72.0, 64.0)).looking_at(center, Vec3::Y)
 }
 
-fn demo_chunk_positions() -> impl Iterator<Item = ChunkPos> {
-    // При высотах 120–136 м верхний блок грунта и воздух над ним
-    // всегда попадают в два слоя чанков с индексами 7 и 8.
-    let columns = (-2..=2).flat_map(|z| (-2..=2).map(move |x| (x, z)));
-    columns.flat_map(|(x, z)| {
-        [7, 8].map(|y| ChunkPos::new(x, y, z).expect("Invalid demo chunk position"))
-    })
+fn init_load_area(mut commands: Commands, camera: Single<&Transform, With<ControlledCamera>>) {
+    let center =
+        chunk_at(camera.translation).expect("Initial camera position outside the world grid");
+    commands.insert_resource(ChunkLoadArea::around(center, LOAD_RADIUS));
 }
 
 fn chunk_transform(pos: ChunkPos) -> Transform {
@@ -62,7 +63,11 @@ fn chunk_transform(pos: ChunkPos) -> Transform {
     Transform::from_translation(position.as_vec3() * f32::from(CHUNK_EDGE))
 }
 
-fn generate_demo_world(blocks: Res<BlockTypes>, mut worlds: ResMut<LoadedWorlds>) {
+fn generate_demo_world(
+    area: Res<ChunkLoadArea>,
+    blocks: Res<BlockTypes>,
+    mut worlds: ResMut<LoadedWorlds>,
+) {
     let generator = TerrainGenerator {
         ground: blocks.id(STONE.key).expect("Missing demo stone block"),
         height_field: DEMO_HEIGHT_FIELD,
@@ -70,7 +75,7 @@ fn generate_demo_world(blocks: Res<BlockTypes>, mut worlds: ResMut<LoadedWorlds>
 
     // Сначала загружаем весь участок, чтобы меши не зависели от порядка генерации.
     let mut world = VoxelWorld::new();
-    for pos in demo_chunk_positions() {
+    for pos in area.positions() {
         let chunk = generator.generate(pos);
         assert!(
             world.try_insert_chunk(pos, chunk).is_ok(),
@@ -84,6 +89,7 @@ fn generate_demo_world(blocks: Res<BlockTypes>, mut worlds: ResMut<LoadedWorlds>
 }
 
 fn spawn_demo_meshes(
+    area: Res<ChunkLoadArea>,
     worlds: Res<LoadedWorlds>,
     mut commands: Commands,
     mut entities: ResMut<ChunkMeshEntities>,
@@ -103,7 +109,7 @@ fn spawn_demo_meshes(
         })
     });
 
-    for pos in demo_chunk_positions() {
+    for pos in area.positions() {
         let chunk = world.get_chunk(pos).expect("Missing demo chunk");
         let neighbors = meshing::ChunkNeighbors::from_world(world, pos);
         let Some(data) = meshing::opaque_chunk(chunk, &neighbors) else {
@@ -143,26 +149,47 @@ fn setup_lighting(mut commands: Commands) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Assets, BlockTypes, ChunkMeshEntities, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LoadedWorlds,
-        Mesh, Mesh3d, MeshMaterial3d, StandardMaterial, VoxelScenePlugin, demo_chunk_positions,
+        Assets, BlockTypes, CHUNK_EDGE, ChunkLoadArea, ChunkMeshEntities, ChunkPos,
+        ControlledCamera, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, Mesh,
+        Mesh3d, MeshMaterial3d, StandardMaterial, VoxelScenePlugin, chunk_at, init_load_area,
+        initial_camera_transform,
     };
-    use bevy::prelude::{App, GlobalTransform, TransformPlugin};
+    use crate::{camera::CameraControlPlugin, window::window_plugin};
+    use bevy::{
+        input::InputPlugin,
+        prelude::{
+            App, GlobalTransform, IntoScheduleConfigs, PostStartup, Single, Transform,
+            TransformPlugin, Vec3, With,
+        },
+        time::TimePlugin,
+    };
     use vs_world::BlockPos;
 
     fn demo_app() -> App {
         let mut app = App::new();
-        app.add_plugins(TransformPlugin)
+        app.add_plugins((window_plugin(), TimePlugin, InputPlugin, TransformPlugin))
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
-            .add_plugins(VoxelScenePlugin);
-        app.update();
+            .add_plugins((VoxelScenePlugin, CameraControlPlugin));
         app
     }
 
     #[test]
-    fn demo_world_preserves_chunks_and_edits_across_frames() {
+    fn demo_world_loads_around_the_camera_and_preserves_edits_across_frames() {
         let mut app = demo_app();
-        let pos = BlockPos::new(-1, 112, 0);
+        // Меняем стартовую позицию до расчёта области, чтобы отличить чтение
+        // реального Transform от повторного вызова initial_camera_transform().
+        app.add_systems(
+            PostStartup,
+            (|mut camera: Single<&mut Transform, With<ControlledCamera>>| {
+                camera.translation = Vec3::new(-16.25, 200.0, 32.25);
+            })
+            .before(init_load_area),
+        );
+        app.update();
+        let area = ChunkLoadArea::around(ChunkPos::new(-2, 12, 2).unwrap(), LOAD_RADIUS);
+        assert_eq!(*app.world().resource::<ChunkLoadArea>(), area);
+        let pos = BlockPos::new(-17, 112, 32);
         let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
         let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
         let stone = world.get_block(pos).unwrap().unwrap();
@@ -175,7 +202,7 @@ mod tests {
         let worlds = app.world().resource::<LoadedWorlds>();
         let world = worlds.get(DEMO_WORLD_ID).unwrap();
         assert_eq!(world.get_block(pos), Ok(None));
-        for chunk_pos in demo_chunk_positions() {
+        for chunk_pos in area.positions() {
             assert!(world.get_chunk(chunk_pos).is_some(), "{chunk_pos:?}");
         }
     }
@@ -183,6 +210,7 @@ mod tests {
     #[test]
     fn demo_meshes_follow_the_terrain_and_alternate_materials_by_column() {
         let mut app = demo_app();
+        app.update();
         let world = app.world_mut();
         let mesh_count = world.query::<&Mesh3d>().iter(world).len();
         let mut query =
@@ -190,16 +218,20 @@ mod tests {
         let entities = world.resource::<ChunkMeshEntities>();
         assert_eq!(entities.len(), mesh_count);
         let meshes = world.resource::<Assets<Mesh>>();
+        let center = chunk_at(initial_camera_transform().translation).unwrap();
+        let min_x = center.x() - i32::from(LOAD_RADIUS);
+        let min_z = center.z() - i32::from(LOAD_RADIUS);
+        const WIDTH: usize = 2 * LOAD_RADIUS as usize + 1;
         let mut palette = [None; 2];
-        let mut top_area = [[0.0; 5]; 5];
+        let mut top_area = [[0.0; WIDTH]; WIDTH];
         let mut side_area = 0.0;
         for (&(world_id, pos), &entity) in entities.iter() {
             assert_eq!(world_id, DEMO_WORLD_ID);
             let (handle, material, transform) = query.get(world, entity).unwrap();
             let origin = transform.translation().as_ivec3();
             assert_eq!(BlockPos::new(origin.x, origin.y, origin.z).split().0, pos);
-            let column = (pos.x() + 2) as usize;
-            let row = (pos.z() + 2) as usize;
+            let column = (pos.x() - min_x) as usize;
+            let row = (pos.z() - min_z) as usize;
             let expected = palette[(column + row) % 2].get_or_insert(material);
             assert_eq!(*expected, material);
 
@@ -221,25 +253,29 @@ mod tests {
                 }
             }
         }
-        assert_eq!(top_area, [[16.0 * 16.0; 5]; 5]);
-        assert_eq!(side_area, expected_side_area());
+        assert_eq!(top_area, [[f32::from(CHUNK_EDGE).powi(2); WIDTH]; WIDTH]);
+        let edge = i32::from(CHUNK_EDGE);
+        assert_eq!(
+            side_area,
+            expected_side_area(min_x * edge, min_z * edge, WIDTH as i32 * edge)
+        );
 
         let materials = world.resource::<Assets<StandardMaterial>>();
         let [a, b] = palette.map(|handle| materials.get(handle.unwrap()).unwrap().base_color);
         assert_ne!(a, b);
     }
 
-    fn expected_side_area() -> f32 {
+    fn expected_side_area(min_x: i32, min_z: i32, width: i32) -> f32 {
         // Каждый перепад высоты даёт стенку шириной 1 м. Внешний край участка
         // граничит с незагруженными чанками, поэтому стенок там нет.
         let mut area = 0.0;
-        for z in -32..48 {
-            for x in -32..48 {
+        for z in min_z..min_z + width {
+            for x in min_x..min_x + width {
                 let height = DEMO_HEIGHT_FIELD.height_at(x, z);
-                if x > -32 {
+                if x > min_x {
                     area += f32::from(height.abs_diff(DEMO_HEIGHT_FIELD.height_at(x - 1, z)));
                 }
-                if z > -32 {
+                if z > min_z {
                     area += f32::from(height.abs_diff(DEMO_HEIGHT_FIELD.height_at(x, z - 1)));
                 }
             }

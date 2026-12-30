@@ -1,5 +1,6 @@
 use crate::{
     camera::{CameraControlSystems, ControlledCamera},
+    scene::chunk_at,
     window::primary_window_focused,
 };
 use bevy::{
@@ -121,10 +122,15 @@ fn format_overlay(
         Some(ms) if ms > 0.0 => format!("FPS   {:>7.1}    {ms:>6.2} ms", 1000.0 / ms),
         _ => "FPS        --        -- ms".to_owned(),
     };
+    let chunk = match chunk_at(position) {
+        Some(pos) => format!("{:>7} {:>7} {:>7}", pos.x(), pos.y(), pos.z()),
+        None => "     --      --      --".to_owned(),
+    };
     let [x, y, z] = position.to_array();
     format!(
         "{timing}\n\
          XYZ   {x:>7.2} {y:>7.2} {z:>7.2}\n\
+         Chunk {chunk}\n\
          Yaw   {yaw:>7.2}  Pitch {pitch:>7.2}\n\
          Speed {speed:>7.2} m/s"
     )
@@ -256,7 +262,7 @@ mod tests {
         app.world_mut()
             .get_mut::<Transform>(camera)
             .unwrap()
-            .translation = Vec3::new(-1.25, -2.0, -3.25);
+            .translation = Vec3::new(-16.25, -0.5, 32.25);
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.press(KeyCode::ControlLeft);
         keys.press(KeyCode::Space);
@@ -272,6 +278,8 @@ mod tests {
         let (yaw, _) = control.angles_degrees();
         let speed = control.flight_speed(world.resource());
         assert_readings(&mut app, "XYZ", &position.to_array());
+        // За этот кадр камера поднимается через границу Y = 0.
+        assert_readings(&mut app, "Chunk", &[-2.0, 0.0, 2.0]);
         assert_readings(&mut app, "Yaw", &[yaw, 90.0]);
         assert_readings(&mut app, "Speed", &[speed]);
     }
