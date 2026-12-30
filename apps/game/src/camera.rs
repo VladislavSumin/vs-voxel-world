@@ -250,11 +250,13 @@ mod tests {
 
         for x in [-32.0, 48.0] {
             for z in [-32.0, 48.0] {
-                let corner = Vec3::new(x, 128.0, z);
-                assert!(
-                    viewport.contains(project(corner)),
-                    "Corner {corner} is outside the viewport"
-                );
+                for y in [120.0, 136.0] {
+                    let corner = Vec3::new(x, y, z);
+                    assert!(
+                        viewport.contains(project(corner)),
+                        "Corner {corner} is outside the viewport"
+                    );
+                }
             }
         }
     }

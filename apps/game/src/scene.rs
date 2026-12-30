@@ -4,24 +4,22 @@ use bevy::prelude::{
     MeshMaterial3d, ResMut, StandardMaterial, Transform, Vec3,
 };
 use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld};
-use vs_worldgen::FlatGenerator;
+use vs_worldgen::{HeightField, TerrainGenerator};
 
-const GROUND_HEIGHT: u16 = 128;
+const DEMO_HEIGHT_FIELD: HeightField = HeightField { seed: 42 };
 
 pub(super) fn initial_camera_transform() -> Transform {
     let half_edge = f32::from(CHUNK_EDGE) * 0.5;
-    let center = Vec3::new(half_edge, f32::from(GROUND_HEIGHT), half_edge);
-    Transform::from_translation(center + Vec3::new(12.0, 100.0, 36.0)).looking_at(center, Vec3::Y)
+    let center = Vec3::new(half_edge, 128.0, half_edge);
+    Transform::from_translation(center + Vec3::new(64.0, 72.0, 64.0)).looking_at(center, Vec3::Y)
 }
 
 fn demo_chunk_positions() -> impl Iterator<Item = ChunkPos> {
-    // Верхний блок грунта лежит на метр ниже поверхности. Чанк над ним
-    // нужен для построения верхних граней на границе с воздухом.
-    let ground_y = (i32::from(GROUND_HEIGHT) - 1) / i32::from(CHUNK_EDGE);
+    // При высотах 120–136 м верхний блок грунта и воздух над ним
+    // всегда попадают в два слоя чанков с индексами 7 и 8.
     let columns = (-2..=2).flat_map(|z| (-2..=2).map(move |x| (x, z)));
-    columns.flat_map(move |(x, z)| {
-        [ground_y, ground_y + 1]
-            .map(|y| ChunkPos::new(x, y, z).expect("Invalid demo chunk position"))
+    columns.flat_map(|(x, z)| {
+        [7, 8].map(|y| ChunkPos::new(x, y, z).expect("Invalid demo chunk position"))
     })
 }
 
@@ -37,9 +35,9 @@ pub(super) fn spawn_demo_chunks(
 ) {
     const STONE: BlockType = BlockType { key: "vs:stone" };
     let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
-    let generator = FlatGenerator {
+    let generator = TerrainGenerator {
         ground: registry.id(STONE.key).expect("Missing demo stone block"),
-        height: GROUND_HEIGHT,
+        height_field: DEMO_HEIGHT_FIELD,
     };
 
     // Сначала загружаем весь участок, чтобы меши не зависели от порядка генерации.
@@ -52,7 +50,7 @@ pub(super) fn spawn_demo_chunks(
         );
     }
 
-    // Цветом выделяем границы чанков. Весь грунт состоит из камня.
+    // Оба чанка одной колонны получают один цвет. Весь грунт состоит из камня.
     let green = Color::srgb_u8(0x34, 0xD3, 0x99);
     let amber = Color::srgb_u8(0xFB, 0xBF, 0x24);
     let chunk_materials = [green, amber].map(|base_color| {
@@ -95,14 +93,14 @@ pub(super) fn setup_lighting(mut commands: Commands) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Assets, Mesh, Mesh3d, MeshMaterial3d, StandardMaterial, Vec3, spawn_demo_chunks};
-    use bevy::{
-        camera::primitives::MeshAabb,
-        prelude::{App, GlobalTransform, Startup, TransformPlugin},
+    use super::{
+        Assets, DEMO_HEIGHT_FIELD, Mesh, Mesh3d, MeshMaterial3d, StandardMaterial,
+        spawn_demo_chunks,
     };
+    use bevy::prelude::{App, GlobalTransform, Startup, TransformPlugin};
 
     #[test]
-    fn demo_chunks_form_a_flat_surface_with_two_alternating_materials() {
+    fn demo_meshes_follow_the_terrain_and_alternate_materials_by_column() {
         let mut app = App::new();
         app.add_plugins(TransformPlugin)
             .init_resource::<Assets<Mesh>>()
@@ -113,56 +111,56 @@ mod tests {
         let world = app.world_mut();
         let mut query =
             world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
-        let mut chunks = query.iter(world).collect::<Vec<_>>();
-        assert_eq!(chunks.len(), 25);
-        chunks.sort_by_key(|(.., transform)| {
-            let pos = transform.translation().as_ivec3();
-            (pos.z, pos.x)
-        });
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut palette = [None; 2];
+        let mut top_area = [[0.0; 5]; 5];
+        let mut side_area = 0.0;
+        for (handle, material, transform) in query.iter(world) {
+            let origin = transform.translation().as_ivec3();
+            let column = (origin.x / 16 + 2) as usize;
+            let row = (origin.z / 16 + 2) as usize;
+            let expected = palette[(column + row) % 2].get_or_insert(material);
+            assert_eq!(*expected, material);
+
+            // Одна колонна может содержать меши в обоих слоях чанков.
+            let mesh = meshes.get(&handle.0).unwrap();
+            for triangle in mesh.triangles().unwrap() {
+                let [a, b, c] = triangle.vertices.map(|p| transform.transform_point(p));
+                let area = (b - a).cross(c - a) * 0.5;
+                if area.y == 0.0 {
+                    side_area += area.length();
+                } else {
+                    assert!(area.y > 0.0);
+                    let cell = ((a + b + c) / 3.0).floor().as_ivec3();
+                    let height = DEMO_HEIGHT_FIELD.height_at(cell.x, cell.z);
+                    assert_eq!(a.y, f32::from(height));
+                    top_area[row][column] += area.y;
+                }
+            }
+        }
+        assert_eq!(top_area, [[16.0 * 16.0; 5]; 5]);
+        assert_eq!(side_area, expected_side_area());
 
         let materials = world.resource::<Assets<StandardMaterial>>();
-        let palette = [chunks[0].1, chunks[1].1];
-        let [a, b] = palette.map(|material| materials.get(material).unwrap().base_color);
+        let [a, b] = palette.map(|handle| materials.get(handle.unwrap()).unwrap().base_color);
         assert_ne!(a, b);
-
-        let meshes = world.resource::<Assets<Mesh>>();
-        for (index, (handle, material, transform)) in chunks.into_iter().enumerate() {
-            let (column, row) = (index % 5, index / 5);
-            assert_eq!(material, palette[(column + row) % 2]);
-
-            let mesh = meshes
-                .get(&handle.0)
-                .unwrap()
-                .clone()
-                .transformed_by(transform.compute_transform());
-            let x = -32.0 + column as f32 * 16.0;
-            let z = -32.0 + row as f32 * 16.0;
-            assert_ground_surface(&mesh, x, z);
-        }
     }
 
-    fn assert_ground_surface(mesh: &Mesh, x: f32, z: f32) {
-        let bounds = mesh.get_aabb().expect("Missing chunk bounds");
-        assert_eq!(Vec3::from(bounds.min()), Vec3::new(x, 128.0, z));
-        assert_eq!(
-            Vec3::from(bounds.max()),
-            Vec3::new(x + 16.0, 128.0, z + 16.0)
-        );
-        let normals = mesh
-            .attribute(Mesh::ATTRIBUTE_NORMAL)
-            .unwrap()
-            .as_float3()
-            .unwrap();
-        assert!(normals.iter().all(|&normal| normal == Vec3::Y.to_array()));
-
-        // Проверяем ориентацию и площадь поверхности независимо от разбиения на грани.
+    fn expected_side_area() -> f32 {
+        // Каждый перепад высоты даёт стенку шириной 1 м. Внешний край участка
+        // граничит с незагруженными чанками, поэтому стенок там нет.
         let mut area = 0.0;
-        for triangle in mesh.triangles().unwrap() {
-            let [a, b, c] = triangle.vertices;
-            let triangle_area = (b - a).cross(c - a).y * 0.5;
-            assert!(triangle_area > 0.0);
-            area += triangle_area;
+        for z in -32..48 {
+            for x in -32..48 {
+                let height = DEMO_HEIGHT_FIELD.height_at(x, z);
+                if x > -32 {
+                    area += f32::from(height.abs_diff(DEMO_HEIGHT_FIELD.height_at(x - 1, z)));
+                }
+                if z > -32 {
+                    area += f32::from(height.abs_diff(DEMO_HEIGHT_FIELD.height_at(x, z - 1)));
+                }
+            }
         }
-        assert_eq!(area, 16.0 * 16.0);
+        area
     }
 }
