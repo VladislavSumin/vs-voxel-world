@@ -21,21 +21,13 @@ pub(crate) fn chunk_at(position: Vec3) -> Option<ChunkPos> {
     Some(chunk)
 }
 
-/// Удерживает в памяти квадрат колонн выбранного мира независимо от высоты центра.
+/// Задаёт целевой квадрат колонн выбранного мира независимо от высоты центра.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ChunkLoadAnchor {
     world: WorldId,
     center_x: i32,
     center_z: i32,
     radius: u16,
-}
-
-/// При смене мира списки загрузки и выгрузки относятся к разным мирам.
-pub(super) struct ChunkChanges {
-    pub(super) loaded_world: WorldId,
-    pub(super) loaded: Vec<ChunkPos>,
-    pub(super) unloaded_world: WorldId,
-    pub(super) unloaded: Vec<ChunkPos>,
 }
 
 impl ChunkLoadAnchor {
@@ -52,37 +44,21 @@ impl ChunkLoadAnchor {
         Self::around(self.world, center, self.radius)
     }
 
-    /// Возвращает разницу областей или `None`, если область не изменилась.
-    /// Без предыдущей области в список загрузки попадают все позиции.
-    pub(super) fn changes_from(self, previous: Option<Self>) -> Option<ChunkChanges> {
-        let Some(previous) = previous else {
-            return Some(ChunkChanges {
-                loaded_world: self.world,
-                loaded: self.positions().collect(),
-                unloaded_world: self.world,
-                unloaded: Vec::new(),
-            });
-        };
-        if self == previous {
-            return None;
-        }
-
-        Some(ChunkChanges {
-            loaded_world: self.world,
-            loaded: self.positions_outside(previous),
-            unloaded_world: previous.world,
-            unloaded: previous.positions_outside(self),
-        })
+    pub(super) fn world(self) -> WorldId {
+        self.world
     }
 
-    fn positions_outside(self, other: Self) -> Vec<ChunkPos> {
+    /// Квадрат расстояния от центра до колонны в плоскости XZ.
+    pub(super) fn distance_squared(self, pos: ChunkPos) -> u64 {
+        let dx = u64::from(self.center_x.abs_diff(pos.x()));
+        let dz = u64::from(self.center_z.abs_diff(pos.z()));
+        dx * dx + dz * dz
+    }
+
+    pub(super) fn positions_outside(self, other: Self) -> impl Iterator<Item = ChunkPos> {
         // Даже при совпадении координат у разных миров нет общих чанков.
-        if self.world != other.world {
-            return self.positions().collect();
-        }
         self.positions()
-            .filter(|&pos| !other.contains(pos))
-            .collect()
+            .filter(move |&pos| self.world != other.world || !other.contains(pos))
     }
 
     fn contains(self, pos: ChunkPos) -> bool {
@@ -92,17 +68,20 @@ impl ChunkLoadAnchor {
             && SURFACE_LAYERS.contains(&pos.y())
     }
 
-    /// Обходит оба слоя каждой колонны, пропуская позиции за границами сетки.
-    pub(super) fn positions(self) -> impl Iterator<Item = ChunkPos> {
+    /// Выдаёт оба слоя каждой колонны вместе, пропуская колонны за границами сетки.
+    pub(super) fn columns(self) -> impl Iterator<Item = [ChunkPos; 2]> {
         let radius = i32::from(self.radius);
         let xs = self.center_x - radius..=self.center_x + radius;
         let zs = self.center_z - radius..=self.center_z + radius;
         let columns = zs.flat_map(move |z| xs.clone().map(move |x| (x, z)));
-        columns.flat_map(|(x, z)| {
-            SURFACE_LAYERS
-                .into_iter()
-                .filter_map(move |y| ChunkPos::new(x, y, z))
+        columns.filter_map(|(x, z)| {
+            let [lower, upper] = SURFACE_LAYERS.map(|y| ChunkPos::new(x, y, z));
+            Some([lower?, upper?])
         })
+    }
+
+    pub(super) fn positions(self) -> impl Iterator<Item = ChunkPos> {
+        self.columns().flatten()
     }
 }
 
@@ -146,7 +125,7 @@ mod tests {
         let center = ChunkPos::new(-4, 12, 2).unwrap();
         let area = ChunkLoadAnchor::around(WORLD, center, 1);
         let below = area.with_center(ChunkPos::new(-4, -1, 2).unwrap());
-        assert!(below.changes_from(Some(area)).is_none());
+        assert_eq!(below, area);
         assert!(!area.contains(center));
         let mut seen = HashSet::new();
         for pos in area.positions() {
@@ -183,12 +162,11 @@ mod tests {
         ] {
             let mut loaded: HashSet<_> = previous.positions().collect();
             let target: HashSet<_> = current.positions().collect();
-            let changes = current.changes_from(Some(previous)).unwrap();
-            for pos in changes.unloaded {
+            for pos in previous.positions_outside(current) {
                 assert!(!target.contains(&pos));
                 assert!(loaded.remove(&pos));
             }
-            for pos in changes.loaded {
+            for pos in current.positions_outside(previous) {
                 assert!(loaded.insert(pos));
             }
             assert_eq!(loaded, target);

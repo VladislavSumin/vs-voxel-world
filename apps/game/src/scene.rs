@@ -13,7 +13,7 @@ use bevy::prelude::{
 use chunk_meshes::{ChunkMeshEntities, setup_chunk_materials, sync_chunk_meshes};
 use load_anchor::ChunkLoadAnchor;
 pub(super) use load_anchor::chunk_at;
-use loading::{setup_demo_world, sync_world_chunks};
+use loading::{ChunkLoadQueue, chunk_loading_needed, setup_demo_world, sync_world_chunks};
 use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, VoxelWorlds, WorldId};
 use vs_worldgen::HeightField;
 
@@ -34,6 +34,7 @@ impl Plugin for VoxelScenePlugin {
     fn build(&self, app: &mut App) {
         let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
         app.init_resource::<LoadedWorlds>()
+            .init_resource::<ChunkLoadQueue>()
             .init_resource::<ChunkMeshEntities>()
             .insert_resource(BlockTypes(registry))
             .add_systems(
@@ -44,7 +45,9 @@ impl Plugin for VoxelScenePlugin {
                 Update,
                 (
                     update_camera_load_anchor,
-                    sync_world_chunks.pipe(sync_chunk_meshes),
+                    sync_world_chunks
+                        .pipe(sync_chunk_meshes)
+                        .run_if(chunk_loading_needed),
                 )
                     .chain()
                     .after(CameraControlSystems),

@@ -3,7 +3,8 @@ use super::{
     VoxelScenePlugin,
     chunk_meshes::{ChunkMeshEntities, sync_chunk_meshes},
     initial_camera_transform,
-    load_anchor::{ChunkChanges, ChunkLoadAnchor, chunk_at},
+    load_anchor::{ChunkLoadAnchor, chunk_at},
+    loading::{ChunkChanges, ChunkLoadQueue},
 };
 use crate::{
     camera::{CameraControlPlugin, ControlledCamera},
@@ -72,6 +73,19 @@ fn fly_to(app: &mut App, position: Vec3) {
         .unwrap()
         .translation = position;
     app.update();
+}
+
+/// Вызываем после кадра, в котором изменился якорь.
+fn finish_loading(app: &mut App) {
+    // Даже при одной колонне за кадр хватит числа колонн во всей области.
+    let limit = (2 * usize::from(LOAD_RADIUS) + 1).pow(2);
+    for _ in 0..limit {
+        if app.world().resource::<ChunkLoadQueue>().is_empty() {
+            return;
+        }
+        app.update();
+    }
+    panic!("Chunk loading did not finish within {limit} frames");
 }
 
 fn surface_block(x: i32, z: i32) -> BlockPos {
@@ -181,6 +195,7 @@ fn moving_the_camera_preserves_edits_and_meshes_in_the_overlap() {
     fly_to(&mut app, Vec3::new(-16.0, 300.0, 33.0));
     let shifted = initial.with_center(ChunkPos::new(-1, 18, 2).unwrap());
     assert_eq!(*load_anchor(&app, camera), shifted);
+    finish_loading(&mut app);
     assert_eq!(chunk_mesh(&app, DEMO_WORLD_ID, chunk), mesh);
     let blocks = app.world().resource::<BlockTypes>();
     assert_eq!(blocks.get(stone.block_type()).unwrap().key, "vs:stone");
@@ -207,6 +222,7 @@ fn changing_radius_updates_chunks_while_the_camera_is_stationary() {
         let anchor = ChunkLoadAnchor::around(DEMO_WORLD_ID, center, radius);
         app.world_mut().entity_mut(camera).insert(anchor);
         app.update();
+        assert!(app.world().resource::<ChunkLoadQueue>().is_empty());
 
         let worlds = app.world().resource::<LoadedWorlds>();
         let world = worlds.get(DEMO_WORLD_ID).unwrap();
@@ -228,20 +244,61 @@ fn changing_radius_updates_chunks_while_the_camera_is_stationary() {
 }
 
 #[test]
-fn anchor_without_camera_switches_worlds_at_the_same_coordinates() {
+fn teleport_replaces_unfinished_queue_and_loads_the_new_center_first() {
+    let mut app = scene_app();
+    let start = ChunkLoadAnchor::around(DEMO_WORLD_ID, ChunkPos::new(0, 0, 0).unwrap(), 2);
+    let center = ChunkPos::new(-12, 0, 3).unwrap();
+    let destination = start.with_center(center);
+    let entity = app.world_mut().spawn(start).id();
+    app.update();
+    assert!(!app.world().resource::<ChunkLoadQueue>().is_empty());
+
+    app.world_mut().entity_mut(entity).insert(destination);
+    app.update();
+    let worlds = app.world().resource::<LoadedWorlds>();
+    let world = worlds.get(DEMO_WORLD_ID).unwrap();
+    assert!(start.positions().all(|pos| world.get_chunk(pos).is_none()));
+    let nearest: HashSet<_> = ChunkLoadAnchor::around(DEMO_WORLD_ID, center, 1)
+        .positions()
+        .collect();
+    for pos in destination.positions() {
+        assert_eq!(
+            world.get_chunk(pos).is_some(),
+            nearest.contains(&pos),
+            "{pos:?}"
+        );
+    }
+
+    finish_loading(&mut app);
+    let worlds = app.world().resource::<LoadedWorlds>();
+    let world = worlds.get(DEMO_WORLD_ID).unwrap();
+    assert!(start.positions().all(|pos| world.get_chunk(pos).is_none()));
+    assert!(
+        destination
+            .positions()
+            .all(|pos| world.get_chunk(pos).is_some())
+    );
+}
+
+#[test]
+fn switching_worlds_mid_load_replaces_chunks_at_the_same_coordinates() {
     let mut app = scene_app();
     let other = add_second_world(&mut app);
 
     let (pos, _) = surface_block(-1, 16).split();
-    let initial = ChunkLoadAnchor::around(DEMO_WORLD_ID, pos, 0);
+    let initial = ChunkLoadAnchor::around(DEMO_WORLD_ID, pos, 2);
     let entity = app.world_mut().spawn(initial).id();
     app.update();
+    assert!(!app.world().resource::<ChunkLoadQueue>().is_empty());
     let (old_entity, old_mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
 
     app.world_mut()
         .entity_mut(entity)
-        .insert(ChunkLoadAnchor::around(other, pos, 0));
+        .insert(ChunkLoadAnchor::around(other, pos, 2));
     app.update();
+    let (_, new_mesh) = chunk_mesh(&app, other, pos);
+    assert!(app.world().get_entity(old_entity).is_err());
+    finish_loading(&mut app);
 
     let world = app.world();
     let worlds = world.resource::<LoadedWorlds>();
@@ -253,9 +310,6 @@ fn anchor_without_camera_switches_worlds_at_the_same_coordinates() {
         assert!(current.get_chunk(chunk).is_some());
         assert!(!entities.contains_key(&(DEMO_WORLD_ID, chunk)));
     }
-    assert!(world.get_entity(old_entity).is_err());
-    let (_, new_mesh) = chunk_mesh(&app, other, pos);
-    app.update();
     let meshes = app.world().resource::<Assets<Mesh>>();
     assert!(!meshes.contains(old_mesh));
     assert!(meshes.contains(new_mesh));
@@ -265,6 +319,7 @@ fn anchor_without_camera_switches_worlds_at_the_same_coordinates() {
 fn flying_back_and_forth_unloads_chunks_and_reuses_materials() {
     let mut app = demo_app();
     app.update();
+    finish_loading(&mut app);
     let start = initial_camera_transform().translation;
     let shifted = start + Vec3::X * f32::from(CHUNK_EDGE);
     let center = chunk_at(start).unwrap();
@@ -289,6 +344,7 @@ fn flying_back_and_forth_unloads_chunks_and_reuses_materials() {
         assert!(!entities.contains_key(&(DEMO_WORLD_ID, pos)));
         assert!(world.get_entity(entity).is_err());
 
+        finish_loading(&mut app);
         // Bevy обрабатывает освобождение последнего Handle<Mesh> в следующем PreUpdate.
         app.update();
         let world = app.world();
@@ -304,12 +360,14 @@ fn flying_back_and_forth_unloads_chunks_and_reuses_materials() {
 fn demo_meshes_follow_the_terrain_and_alternate_materials_during_flight() {
     let mut app = demo_app();
     app.update();
+    finish_loading(&mut app);
     let start = initial_camera_transform().translation;
     let step = Vec3::X * f32::from(CHUNK_EDGE);
     let diagonal = (Vec3::X + Vec3::Z) * f32::from(CHUNK_EDGE);
     assert_terrain_meshes(&mut app, chunk_at(start).unwrap());
     for destination in [start + step, start + step + diagonal, start] {
         fly_to(&mut app, destination);
+        finish_loading(&mut app);
         assert_terrain_meshes(&mut app, chunk_at(destination).unwrap());
     }
 }

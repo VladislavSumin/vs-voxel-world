@@ -1,4 +1,4 @@
-use super::{LoadedWorlds, load_anchor::ChunkChanges};
+use super::{LoadedWorlds, loading::ChunkChanges};
 use crate::meshing;
 use bevy::{
     platform::collections::{HashMap, HashSet, hash_map::Entry},
