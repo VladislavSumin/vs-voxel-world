@@ -1,24 +1,30 @@
 use super::{
-    BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, VoxelScenePlugin,
-    chunk_meshes::ChunkMeshEntities,
+    BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, STONE,
+    VoxelScenePlugin,
+    chunk_meshes::{ChunkMeshEntities, sync_chunk_meshes},
     initial_camera_transform,
-    load_anchor::{ChunkLoadAnchor, chunk_at},
+    load_anchor::{ChunkChanges, ChunkLoadAnchor, chunk_at},
 };
 use crate::{
     camera::{CameraControlPlugin, ControlledCamera},
     window::window_plugin,
 };
 use bevy::{
-    asset::{AssetApp, AssetId, AssetPlugin},
+    asset::{AssetApp, AssetEventSystems, AssetId, AssetPlugin},
+    camera::{primitives::Aabb, visibility::calculate_bounds},
+    ecs::system::RunSystemOnce,
     input::InputPlugin,
     platform::collections::HashSet,
     prelude::{
-        App, Assets, DetectChanges, Entity, GlobalTransform, Mesh, Mesh3d, MeshMaterial3d,
-        PostStartup, Ref, Single, StandardMaterial, Transform, TransformPlugin, Vec3, With,
+        App, Assets, DetectChanges, Entity, GlobalTransform, IntoScheduleConfigs, Mesh, Mesh3d,
+        MeshMaterial3d, PostStartup, PostUpdate, Ref, Single, StandardMaterial, Transform,
+        TransformPlugin, Vec3, With,
     },
     time::TimePlugin,
 };
-use vs_world::{BlockPos, CHUNK_EDGE, ChunkPos, VoxelWorld, WorldId};
+use vs_world::{
+    BlockPos, BlockState, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos, VoxelWorld, WorldId,
+};
 
 fn scene_app() -> App {
     let mut app = App::new();
@@ -78,6 +84,62 @@ fn chunk_mesh(app: &App, world_id: WorldId, pos: ChunkPos) -> (Entity, AssetId<M
     let world = app.world();
     let entity = world.resource::<ChunkMeshEntities>()[&(world_id, pos)];
     (entity, world.get::<Mesh3d>(entity).unwrap().0.id())
+}
+
+// Подменяем только загрузчик, чтобы задать соседей независимо от генератора рельефа.
+fn change_demo_chunks(app: &mut App, loaded: Vec<(ChunkPos, Chunk)>, unloaded: Vec<ChunkPos>) {
+    let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
+    let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
+    for &pos in &unloaded {
+        world.remove_chunk(pos).unwrap();
+    }
+    let mut changes = ChunkChanges {
+        loaded_world: DEMO_WORLD_ID,
+        loaded: Vec::new(),
+        unloaded_world: DEMO_WORLD_ID,
+        unloaded,
+    };
+    for (pos, chunk) in loaded {
+        assert!(world.try_insert_chunk(pos, chunk).is_ok());
+        changes.loaded.push(pos);
+    }
+    app.world_mut()
+        .run_system_once_with(sync_chunk_meshes, Some(changes))
+        .unwrap();
+    app.update();
+}
+
+#[test]
+fn empty_neighbors_reveal_resize_and_hide_a_solid_chunk_mesh() {
+    let mut app = scene_app();
+    app.add_systems(PostUpdate, calculate_bounds.after(AssetEventSystems));
+    app.update();
+    let pos = ChunkPos::new(0, 0, 0).unwrap();
+    let right = ChunkPos::new(1, 0, 0).unwrap();
+    let above = ChunkPos::new(0, 1, 0).unwrap();
+    let stone = BlockState::full(app.world().resource::<BlockTypes>().id(STONE.key).unwrap());
+    let mut solid = Chunk::new();
+    for local in LocalBlockPos::iter_column_bases().flat_map(LocalBlockPos::iter_up) {
+        solid.set(local, Some(stone));
+    }
+
+    change_demo_chunks(&mut app, vec![(pos, solid)], vec![]);
+    assert!(app.world().resource::<ChunkMeshEntities>().is_empty());
+
+    // Сначала видна только плоскость X = 16. Верхняя грань расширит границы до X = 0.
+    change_demo_chunks(&mut app, vec![(right, Chunk::new())], vec![]);
+    let (entity, mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
+    let edge = f32::from(CHUNK_EDGE);
+    assert_eq!(app.world().get::<Aabb>(entity).unwrap().min().x, edge);
+
+    change_demo_chunks(&mut app, vec![(above, Chunk::new())], vec![]);
+    assert_eq!(chunk_mesh(&app, DEMO_WORLD_ID, pos), (entity, mesh));
+    assert_eq!(app.world().get::<Aabb>(entity).unwrap().min().x, 0.0);
+
+    change_demo_chunks(&mut app, vec![], vec![right, above]);
+    assert!(app.world().resource::<ChunkMeshEntities>().is_empty());
+    assert!(app.world().get_entity(entity).is_err());
+    assert!(!app.world().resource::<Assets<Mesh>>().contains(mesh));
 }
 
 #[test]
@@ -239,16 +301,26 @@ fn flying_back_and_forth_unloads_chunks_and_reuses_materials() {
 }
 
 #[test]
-fn demo_meshes_follow_the_terrain_and_alternate_materials_by_column() {
+fn demo_meshes_follow_the_terrain_and_alternate_materials_during_flight() {
     let mut app = demo_app();
     app.update();
+    let start = initial_camera_transform().translation;
+    let step = Vec3::X * f32::from(CHUNK_EDGE);
+    let diagonal = (Vec3::X + Vec3::Z) * f32::from(CHUNK_EDGE);
+    assert_terrain_meshes(&mut app, chunk_at(start).unwrap());
+    for destination in [start + step, start + step + diagonal, start] {
+        fly_to(&mut app, destination);
+        assert_terrain_meshes(&mut app, chunk_at(destination).unwrap());
+    }
+}
+
+fn assert_terrain_meshes(app: &mut App, center: ChunkPos) {
     let world = app.world_mut();
     let mesh_count = world.query::<&Mesh3d>().iter(world).len();
     let mut query = world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
     let entities = world.resource::<ChunkMeshEntities>();
     assert_eq!(entities.len(), mesh_count);
     let meshes = world.resource::<Assets<Mesh>>();
-    let center = chunk_at(initial_camera_transform().translation).unwrap();
     let min_x = center.x() - i32::from(LOAD_RADIUS);
     let min_z = center.z() - i32::from(LOAD_RADIUS);
     const WIDTH: usize = 2 * LOAD_RADIUS as usize + 1;
