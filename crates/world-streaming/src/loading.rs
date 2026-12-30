@@ -14,7 +14,8 @@ const MAX_IN_FLIGHT: usize = 9;
 /// Порядок слоёв совпадает с `ChunkColumn`. Уже загруженному слою соответствует `None`.
 type GeneratedColumn = [Option<Chunk>; 2];
 
-/// Управляет загрузкой и выгрузкой чанков вокруг одного постоянного якоря.
+/// Очередь загрузки чанков вокруг одного постоянного якоря.
+/// Очередь создаёт и обновляет [`ChunkStreamingPlugin`](crate::ChunkStreamingPlugin).
 #[derive(Resource)]
 pub struct ChunkLoadQueue {
     generator: TerrainGenerator,
@@ -23,7 +24,7 @@ pub struct ChunkLoadQueue {
     in_flight: HashMap<(WorldId, ChunkColumn), Task<GeneratedColumn>>,
 }
 
-/// Изменения за один вызов [`ChunkLoadQueue::update`]. При смене мира списки
+/// Изменения за одно обновление загрузчика. При смене мира списки
 /// относятся к разным мирам, даже если координаты совпадают.
 #[derive(Message)]
 pub struct ChunkChanges {
@@ -39,7 +40,7 @@ pub struct ChunkChanges {
 
 impl ChunkLoadQueue {
     /// Создаёт пустую очередь. При смене мира якоря генератор остаётся тем же.
-    pub fn new(generator: TerrainGenerator) -> Self {
+    pub(crate) fn new(generator: TerrainGenerator) -> Self {
         Self {
             generator,
             target: None,
@@ -60,7 +61,7 @@ impl ChunkLoadQueue {
     ///
     /// До вызова нужно создать пул [`AsyncComputeTaskPool`] и зарегистрировать
     /// в `worlds` мир якоря. При смене мира прежний мир тоже должен быть доступен.
-    pub fn update(
+    pub(crate) fn update(
         &mut self,
         anchor: ChunkLoadAnchor,
         worlds: &mut VoxelWorlds,
