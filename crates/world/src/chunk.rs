@@ -56,6 +56,20 @@ impl LocalBlockPos {
         ((self.0 >> Z_SHIFT) & AXIS_MASK) as u8
     }
 
+    /// Обходит основания всех столбцов чанка при Y = 0. Сначала меняется X, затем Z.
+    pub fn iter_column_bases() -> impl Iterator<Item = Self> {
+        (0..CELLS_PER_LAYER as u16).map(Self)
+    }
+
+    /// Обходит столбец вверх от текущей ячейки до верхней ячейки чанка включительно.
+    /// Координаты X и Z остаются неизменными.
+    pub fn iter_up(self) -> impl Iterator<Item = Self> {
+        // Шаг на размер слоя XZ увеличивает только Y в упакованном индексе.
+        (self.0..CELLS_PER_CHUNK as u16)
+            .step_by(CELLS_PER_LAYER)
+            .map(Self)
+    }
+
     /// Делает шаг через грань `face` и возвращает позицию в координатах целевого чанка.
     /// Например, при шаге по +X из `(15, 2, 7)` попадаем в `(0, 2, 7)` соседнего чанка.
     pub fn neighbor(self, face: CubeFace) -> BlockNeighbor {
@@ -197,6 +211,29 @@ mod tests {
             assert_eq!(LocalBlockPos::new(invalid, 0, 0), None);
             assert_eq!(LocalBlockPos::new(0, invalid, 0), None);
             assert_eq!(LocalBlockPos::new(0, 0, invalid), None);
+        }
+    }
+
+    #[test]
+    fn column_bases_cover_the_bottom_layer_in_xz_order() {
+        let mut bases = LocalBlockPos::iter_column_bases();
+        for z in 0..CHUNK_EDGE {
+            for x in 0..CHUNK_EDGE {
+                assert_eq!(bases.next(), LocalBlockPos::new(x, 0, z));
+            }
+        }
+        assert_eq!(bases.next(), None);
+    }
+
+    #[test]
+    fn iter_up_includes_the_start_and_stops_at_the_top_of_the_column() {
+        for (x, start_y, z) in [(0, 0, 0), (3, 7, 11), (15, 15, 15)] {
+            let start = LocalBlockPos::new(x, start_y, z).unwrap();
+            let mut column = start.iter_up();
+            for y in start_y..CHUNK_EDGE {
+                assert_eq!(column.next(), LocalBlockPos::new(x, y, z));
+            }
+            assert_eq!(column.next(), None);
         }
     }
 
