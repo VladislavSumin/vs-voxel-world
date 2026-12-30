@@ -6,7 +6,7 @@ const PRESENCE_WORDS: usize = CELLS_PER_LAYER.div_ceil(WORD_BITS);
 
 /// Маски частичных блоков одного горизонтального слоя XZ.
 /// Каждой единице в `presence` соответствует одна маска в порядке индексов ячеек.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct PartialLayer {
     presence: [u64; PRESENCE_WORDS],
     masks: Vec<VoxelMask>,

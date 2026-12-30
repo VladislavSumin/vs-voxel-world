@@ -116,6 +116,10 @@ impl LocalBlockPos {
 
 /// Содержимое чанка 16 × 16 × 16. Все ID блоков относятся к одному реестру.
 /// Маски частичных блоков хранятся отдельно по горизонтальным слоям.
+///
+/// Клонирование копирует все данные чанка. Для совместного чтения используйте
+/// [снимок чанка](crate::VoxelWorld::snapshot_chunk).
+#[derive(Clone)]
 pub struct Chunk {
     blocks: Box<[Option<BlockTypeId>; CELLS_PER_CHUNK]>,
     partial: Option<Box<[PartialLayer; CHUNK_EDGE as usize]>>,

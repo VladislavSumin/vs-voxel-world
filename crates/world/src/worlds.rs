@@ -118,6 +118,7 @@ mod tests {
     use crate::{
         BlockPos, BlockRegistry, BlockState, BlockType, Chunk, ChunkNotLoaded, ChunkPos, VoxelWorld,
     };
+    use std::sync::Arc;
 
     fn world_with_chunk(pos: ChunkPos) -> VoxelWorld {
         let mut world = VoxelWorld::new();
@@ -161,6 +162,7 @@ mod tests {
         let missing = ChunkNotLoaded { pos: chunk_pos };
         assert_eq!(read_both(&worlds), (Ok(Some(wood)), Err(missing)));
 
+        let chunk = Arc::into_inner(chunk).unwrap();
         assert!(worlds[moon_id].try_insert_chunk(chunk_pos, chunk).is_ok());
         assert_eq!(read_both(&worlds), (Ok(Some(wood)), Ok(Some(stone))));
 

@@ -1,6 +1,7 @@
 use crate::{BlockPos, BlockState, Chunk, ChunkPos};
 use foldhash::HashMap;
 use std::collections::hash_map::Entry;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Содержимое ячейки недоступно, поскольку её чанк не загружен.
@@ -37,7 +38,7 @@ pub struct ChunkNotLoaded {
 /// ```
 #[derive(Default)]
 pub struct VoxelWorld {
-    chunks: HashMap<ChunkPos, Chunk>,
+    chunks: HashMap<ChunkPos, Arc<Chunk>>,
 }
 
 impl VoxelWorld {
@@ -48,12 +49,23 @@ impl VoxelWorld {
 
     /// Возвращает ссылку на чанк или `None`, если он не загружен.
     pub fn get_chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
-        self.chunks.get(&pos)
+        self.chunks.get(&pos).map(Arc::as_ref)
+    }
+
+    /// Возвращает снимок чанка без копирования его содержимого или `None`, если чанк не загружен.
+    ///
+    /// Снимок сохраняет данные на момент вызова даже после правок и выгрузки чанка.
+    /// Для чтения в пределах заимствования мира достаточно [`get_chunk`](Self::get_chunk).
+    pub fn snapshot_chunk(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
+        self.chunks.get(&pos).cloned()
     }
 
     /// Возвращает изменяемую ссылку на чанк. Отсутствующий чанк не создаётся.
+    ///
+    /// Если текущие данные удерживает [снимок](Self::snapshot_chunk), мир копирует
+    /// чанк уже при выдаче ссылки, даже если вызывающий код ничего не запишет.
     pub fn get_chunk_mut(&mut self, pos: ChunkPos) -> Option<&mut Chunk> {
-        self.chunks.get_mut(&pos)
+        self.chunks.get_mut(&pos).map(Arc::make_mut)
     }
 
     /// Добавляет чанк, если его координаты свободны.
@@ -63,16 +75,16 @@ impl VoxelWorld {
     pub fn try_insert_chunk(&mut self, pos: ChunkPos, chunk: Chunk) -> Result<(), Chunk> {
         match self.chunks.entry(pos) {
             Entry::Vacant(entry) => {
-                entry.insert(chunk);
+                entry.insert(Arc::new(chunk));
                 Ok(())
             }
             Entry::Occupied(_) => Err(chunk),
         }
     }
 
-    /// Извлекает чанк из мира и передаёт владение вызывающему коду.
+    /// Удаляет чанк из мира и возвращает его `Arc` без копирования данных.
     /// Возвращает `None`, если чанк не загружен.
-    pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<Chunk> {
+    pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<Arc<Chunk>> {
         self.chunks.remove(&pos)
     }
 
@@ -114,6 +126,7 @@ mod tests {
         BlockPos, BlockRegistry, BlockState, BlockType, Chunk, ChunkPos, LocalBlockPos,
         LocalVoxelPos, VoxelMask,
     };
+    use std::sync::Arc;
 
     fn blocks() -> (BlockState, BlockState) {
         let registry = BlockRegistry::new(vec![
@@ -148,6 +161,33 @@ mod tests {
         assert!(world.get_chunk(upper).is_none());
         assert!(world.remove_chunk(upper).is_none());
         assert_eq!(world.get_chunk(lower).unwrap().get(cell), Some(stone));
+    }
+
+    #[test]
+    fn snapshots_share_chunk_data_and_survive_edits_and_reloads() {
+        let (stone, wood) = blocks();
+        let mut mask = VoxelMask::EMPTY;
+        mask.set_filled(LocalVoxelPos::new(1, 2, 3).unwrap(), true);
+        let partial = BlockState::new(stone.block_type(), mask).unwrap();
+        let block = BlockPos::new(-1, 128, 17);
+        let (pos, local) = block.split();
+        let mut world = VoxelWorld::new();
+        let mut chunk = Chunk::new();
+        chunk.set(local, Some(partial));
+        assert!(world.try_insert_chunk(pos, chunk).is_ok());
+
+        let before = world.snapshot_chunk(pos).unwrap();
+        assert!(std::ptr::eq(before.as_ref(), world.get_chunk(pos).unwrap()));
+        world.set_block(block, Some(wood)).unwrap();
+        let after = world.snapshot_chunk(pos).unwrap();
+
+        let removed = world.remove_chunk(pos).unwrap();
+        assert!(Arc::ptr_eq(&after, &removed));
+        assert!(world.snapshot_chunk(pos).is_none());
+        assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+        assert_eq!(world.get_block(block), Ok(None));
+        assert_eq!(before.get(local), Some(partial));
+        assert_eq!(after.get(local), Some(wood));
     }
 
     #[test]
