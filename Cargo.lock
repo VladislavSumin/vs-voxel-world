@@ -3377,6 +3377,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "opensimplex2"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c137abadf4cb52f65fed1a249f91674b78377810b069d4f70e6b990f884a2573"
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4523,6 +4529,7 @@ dependencies = [
 name = "vs-worldgen"
 version = "0.1.0"
 dependencies = [
+ "opensimplex2",
  "vs-world",
 ]
 

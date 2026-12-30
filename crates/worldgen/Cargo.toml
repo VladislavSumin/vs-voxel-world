@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+opensimplex2.workspace = true
 vs-world.workspace = true
 
 [lints]
