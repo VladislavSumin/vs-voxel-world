@@ -29,6 +29,12 @@ pub(super) struct ChunkLoadArea {
     radius: u16,
 }
 
+/// Чанки, которые вошли в область загрузки или вышли из неё за один кадр.
+pub(super) struct ChunkChanges {
+    pub(super) loaded: Vec<ChunkPos>,
+    pub(super) unloaded: Vec<ChunkPos>,
+}
+
 impl ChunkLoadArea {
     pub(super) fn around(center: ChunkPos, radius: u16) -> Self {
         Self {
@@ -36,6 +42,38 @@ impl ChunkLoadArea {
             center_z: center.z(),
             radius,
         }
+    }
+
+    /// Возвращает разницу областей или `None`, если область не изменилась.
+    /// Без предыдущей области в список загрузки попадают все позиции.
+    pub(super) fn changes_from(self, previous: Option<Self>) -> Option<ChunkChanges> {
+        let Some(previous) = previous else {
+            return Some(ChunkChanges {
+                loaded: self.positions().collect(),
+                unloaded: Vec::new(),
+            });
+        };
+        if self == previous {
+            return None;
+        }
+
+        Some(ChunkChanges {
+            loaded: self.positions_outside(previous),
+            unloaded: previous.positions_outside(self),
+        })
+    }
+
+    fn positions_outside(self, other: Self) -> Vec<ChunkPos> {
+        self.positions()
+            .filter(|&pos| !other.contains(pos))
+            .collect()
+    }
+
+    fn contains(self, pos: ChunkPos) -> bool {
+        let radius = u32::from(self.radius);
+        self.center_x.abs_diff(pos.x()) <= radius
+            && self.center_z.abs_diff(pos.z()) <= radius
+            && SURFACE_LAYERS.contains(&pos.y())
     }
 
     /// Обходит оба слоя каждой колонны, пропуская позиции за границами сетки.
@@ -89,10 +127,9 @@ mod tests {
     fn load_area_covers_each_surface_chunk_once_at_any_camera_height() {
         let center = ChunkPos::new(-4, 12, 2).unwrap();
         let area = ChunkLoadArea::around(center, 1);
-        assert_eq!(
-            area,
-            ChunkLoadArea::around(ChunkPos::new(-4, -1, 2).unwrap(), 1)
-        );
+        let below = ChunkLoadArea::around(ChunkPos::new(-4, -1, 2).unwrap(), 1);
+        assert!(below.changes_from(Some(area)).is_none());
+        assert!(!area.contains(center));
         let mut seen = HashSet::new();
         for pos in area.positions() {
             assert!((-5..=-3).contains(&pos.x()));
@@ -110,6 +147,34 @@ mod tests {
                 ChunkPos::new(-4, 8, 2).unwrap()
             ]
         );
+    }
+
+    #[test]
+    fn moving_load_area_changes_only_chunks_outside_the_overlap() {
+        let area = |x, z| ChunkLoadArea::around(ChunkPos::new(x, 12, z).unwrap(), 1);
+        let (corner, _) = BlockPos::new(i32::MIN, 0, i32::MAX).split();
+        let edge = area(corner.x(), corner.z());
+        let inside = area(corner.x() + 1, corner.z() - 1);
+
+        for (previous, current) in [
+            (area(-1, 0), area(0, 0)), // Переход через ноль.
+            (area(0, 0), area(-1, 1)), // Диагональ.
+            (area(0, 0), area(0, -3)), // Нет общих чанков.
+            (inside, edge),
+            (edge, inside),
+        ] {
+            let mut loaded: HashSet<_> = previous.positions().collect();
+            let target: HashSet<_> = current.positions().collect();
+            let changes = current.changes_from(Some(previous)).unwrap();
+            for pos in changes.unloaded {
+                assert!(!target.contains(&pos));
+                assert!(loaded.remove(&pos));
+            }
+            for pos in changes.loaded {
+                assert!(loaded.insert(pos));
+            }
+            assert_eq!(loaded, target);
+        }
     }
 
     #[test]
