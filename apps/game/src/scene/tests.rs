@@ -1,0 +1,213 @@
+use super::{
+    BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, VoxelScenePlugin,
+    chunk_meshes::ChunkMeshEntities,
+    initial_camera_transform,
+    load_area::{ChunkLoadArea, chunk_at},
+};
+use crate::{
+    camera::{CameraControlPlugin, ControlledCamera},
+    window::window_plugin,
+};
+use bevy::{
+    asset::{AssetApp, AssetId, AssetPlugin},
+    input::InputPlugin,
+    platform::collections::HashSet,
+    prelude::{
+        App, Assets, Entity, GlobalTransform, Mesh, Mesh3d, MeshMaterial3d, PostStartup, Single,
+        StandardMaterial, Transform, TransformPlugin, Vec3, With,
+    },
+    time::TimePlugin,
+};
+use vs_world::{BlockPos, CHUNK_EDGE, ChunkPos};
+
+fn demo_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        window_plugin(),
+        TimePlugin,
+        InputPlugin,
+        TransformPlugin,
+        AssetPlugin::default(),
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<StandardMaterial>()
+    .add_plugins((VoxelScenePlugin, CameraControlPlugin));
+    app
+}
+
+fn fly_to(app: &mut App, position: Vec3) {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&mut Transform, With<ControlledCamera>>()
+        .single_mut(world)
+        .unwrap()
+        .translation = position;
+    app.update();
+}
+
+fn surface_block(x: i32, z: i32) -> BlockPos {
+    let height = i32::from(DEMO_HEIGHT_FIELD.height_at(x, z));
+    BlockPos::new(x, height - 1, z)
+}
+
+// Храним только идентификаторы, чтобы сам тест не удерживал меш после выгрузки.
+fn chunk_mesh(app: &App, pos: ChunkPos) -> (Entity, AssetId<Mesh>) {
+    let world = app.world();
+    let entity = world.resource::<ChunkMeshEntities>()[&(DEMO_WORLD_ID, pos)];
+    (entity, world.get::<Mesh3d>(entity).unwrap().0.id())
+}
+
+#[test]
+fn moving_the_camera_preserves_edits_and_meshes_in_the_overlap() {
+    let mut app = demo_app();
+    // Меняем стартовую позицию до расчёта области, чтобы отличить чтение
+    // реального Transform от повторного вызова initial_camera_transform().
+    app.add_systems(
+        PostStartup,
+        |mut camera: Single<&mut Transform, With<ControlledCamera>>| {
+            camera.translation = Vec3::new(-16.25, 200.0, 32.25);
+        },
+    );
+    app.update();
+    let area = ChunkLoadArea::around(ChunkPos::new(-2, 12, 2).unwrap(), LOAD_RADIUS);
+    assert_eq!(*app.world().resource::<ChunkLoadArea>(), area);
+    let pos = surface_block(-17, 32);
+    let (chunk, _) = pos.split();
+    let mesh = chunk_mesh(&app, chunk);
+    let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
+    let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
+    let stone = world.get_block(pos).unwrap().unwrap();
+    world.set_block(pos, None).unwrap();
+
+    fly_to(&mut app, Vec3::new(-17.0, 300.0, 33.0));
+    assert_eq!(*app.world().resource::<ChunkLoadArea>(), area);
+    fly_to(&mut app, Vec3::new(i32::MAX as f32, 300.0, 33.0));
+    assert_eq!(*app.world().resource::<ChunkLoadArea>(), area);
+
+    fly_to(&mut app, Vec3::new(-16.0, 300.0, 33.0));
+    let shifted = ChunkLoadArea::around(ChunkPos::new(-1, 18, 2).unwrap(), LOAD_RADIUS);
+    assert_eq!(*app.world().resource::<ChunkLoadArea>(), shifted);
+    assert_eq!(chunk_mesh(&app, chunk), mesh);
+    let blocks = app.world().resource::<BlockTypes>();
+    assert_eq!(blocks.get(stone.block_type()).unwrap().key, "vs:stone");
+    let worlds = app.world().resource::<LoadedWorlds>();
+    let world = worlds.get(DEMO_WORLD_ID).unwrap();
+    assert_eq!(world.get_block(pos), Ok(None));
+    for chunk_pos in shifted.positions() {
+        assert!(world.get_chunk(chunk_pos).is_some(), "{chunk_pos:?}");
+    }
+}
+
+#[test]
+fn flying_back_and_forth_unloads_chunks_and_reuses_materials() {
+    let mut app = demo_app();
+    app.update();
+    let start = initial_camera_transform().translation;
+    let shifted = start + Vec3::X * f32::from(CHUNK_EDGE);
+    let center = chunk_at(start).unwrap();
+    let edge = i32::from(CHUNK_EDGE);
+    let left = center.x() - i32::from(LOAD_RADIUS);
+    let right = center.x() + i32::from(LOAD_RADIUS) + 1;
+    let palette: HashSet<_> = app
+        .world()
+        .resource::<Assets<StandardMaterial>>()
+        .ids()
+        .collect();
+
+    for (destination, leaving_x) in [(shifted, left), (start, right)].repeat(2) {
+        let (pos, _) = surface_block(leaving_x * edge, center.z() * edge).split();
+        let (entity, mesh) = chunk_mesh(&app, pos);
+
+        fly_to(&mut app, destination);
+        let world = app.world();
+        let worlds = world.resource::<LoadedWorlds>();
+        let entities = world.resource::<ChunkMeshEntities>();
+        assert!(worlds.get(DEMO_WORLD_ID).unwrap().get_chunk(pos).is_none());
+        assert!(!entities.contains_key(&(DEMO_WORLD_ID, pos)));
+        assert!(world.get_entity(entity).is_err());
+
+        // Bevy обрабатывает освобождение последнего Handle<Mesh> в следующем PreUpdate.
+        app.update();
+        let world = app.world();
+        let meshes = world.resource::<Assets<Mesh>>();
+        assert!(!meshes.contains(mesh));
+        assert_eq!(meshes.len(), world.resource::<ChunkMeshEntities>().len());
+        let materials = world.resource::<Assets<StandardMaterial>>();
+        assert_eq!(materials.ids().collect::<HashSet<_>>(), palette);
+    }
+}
+
+#[test]
+fn demo_meshes_follow_the_terrain_and_alternate_materials_by_column() {
+    let mut app = demo_app();
+    app.update();
+    let world = app.world_mut();
+    let mesh_count = world.query::<&Mesh3d>().iter(world).len();
+    let mut query = world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
+    let entities = world.resource::<ChunkMeshEntities>();
+    assert_eq!(entities.len(), mesh_count);
+    let meshes = world.resource::<Assets<Mesh>>();
+    let center = chunk_at(initial_camera_transform().translation).unwrap();
+    let min_x = center.x() - i32::from(LOAD_RADIUS);
+    let min_z = center.z() - i32::from(LOAD_RADIUS);
+    const WIDTH: usize = 2 * LOAD_RADIUS as usize + 1;
+    let mut palette = [None; 2];
+    let mut top_area = [[0.0; WIDTH]; WIDTH];
+    let mut side_area = 0.0;
+    for (&(world_id, pos), &entity) in entities.iter() {
+        assert_eq!(world_id, DEMO_WORLD_ID);
+        let (handle, material, transform) = query.get(world, entity).unwrap();
+        let origin = transform.translation().as_ivec3();
+        assert_eq!(BlockPos::new(origin.x, origin.y, origin.z).split().0, pos);
+        let column = (pos.x() - min_x) as usize;
+        let row = (pos.z() - min_z) as usize;
+        let expected = palette[(column + row) % 2].get_or_insert(material);
+        assert_eq!(*expected, material);
+
+        // Одна колонна может содержать меши в обоих слоях чанков.
+        let mesh = meshes.get(&handle.0).unwrap();
+        let mut triangles = mesh.triangles().unwrap().peekable();
+        assert!(triangles.peek().is_some(), "{pos:?}");
+        for triangle in triangles {
+            let [a, b, c] = triangle.vertices.map(|p| transform.transform_point(p));
+            let area = (b - a).cross(c - a) * 0.5;
+            if area.y == 0.0 {
+                side_area += area.length();
+            } else {
+                assert!(area.y > 0.0);
+                let cell = ((a + b + c) / 3.0).floor().as_ivec3();
+                let height = DEMO_HEIGHT_FIELD.height_at(cell.x, cell.z);
+                assert_eq!(a.y, f32::from(height));
+                top_area[row][column] += area.y;
+            }
+        }
+    }
+    assert_eq!(top_area, [[f32::from(CHUNK_EDGE).powi(2); WIDTH]; WIDTH]);
+    let edge = i32::from(CHUNK_EDGE);
+    assert_eq!(
+        side_area,
+        expected_side_area(min_x * edge, min_z * edge, WIDTH as i32 * edge)
+    );
+
+    let materials = world.resource::<Assets<StandardMaterial>>();
+    let [a, b] = palette.map(|handle| materials.get(handle.unwrap()).unwrap().base_color);
+    assert_ne!(a, b);
+}
+
+fn expected_side_area(min_x: i32, min_z: i32, width: i32) -> f32 {
+    // Каждый перепад высоты даёт стенку шириной 1 м. Внешний край участка
+    // граничит с незагруженными чанками, поэтому стенок там нет.
+    let mut area = 0.0;
+    for z in min_z..min_z + width {
+        for x in min_x..min_x + width {
+            let height = DEMO_HEIGHT_FIELD.height_at(x, z);
+            if x > min_x {
+                area += f32::from(height.abs_diff(DEMO_HEIGHT_FIELD.height_at(x - 1, z)));
+            }
+            if z > min_z {
+                area += f32::from(height.abs_diff(DEMO_HEIGHT_FIELD.height_at(x, z - 1)));
+            }
+        }
+    }
+    area
+}

@@ -11,7 +11,7 @@
 | [`meshing::neighbors`](../apps/game/src/meshing/neighbors.rs) | Находит соседей в одном `VoxelWorld` и предоставляет ссылки на них по направлению `CubeFace` |
 | [`meshing::face_mask`](../apps/game/src/meshing/face_mask.rs) | Выделяет крайний слой вокселей, сравнивает маски встречных сторон и перечисляет открытые участки. Использует только типы Rust и `vs-world` |
 | [`meshing::mesh_data`](../apps/game/src/meshing/mesh_data.rs) | Задаёт геометрию грани в `FaceGeometry`, записывает вершины и индексы в `MeshData` и преобразует результат в `Mesh` Bevy |
-| [Сцена Bevy](client.md#связь-чанка-с-сущностью-bevy) | Если есть геометрия, передаёт `MeshData` в `Assets::add()`, создаёт сущность с `Mesh3d` и материалом, затем записывает её ID в таблицу по адресу чанка |
+| [`scene::chunk_meshes`](../apps/game/src/scene/chunk_meshes.rs) | Передаёт готовые `MeshData` в `Assets::add()`, создаёт и удаляет [сущности с мешами](client.md#связь-чанка-с-сущностью-bevy), хранит общие материалы и таблицу сущностей по адресам чанков |
 
 `meshing::opaque_chunk(&chunk, &neighbors)` возвращает `Option<MeshData>`. За один проход по [`Chunk::iter_blocks()`](chunks.md#обход-занятых-ячеек) генератор передаёт каждую выбранную грань в `MeshData::push_face()`. Массивы вершин и индексов доступны только внутри `mesh_data`. Если после обхода `MeshData::is_empty()` возвращает `true`, генератор возвращает `None`, и сцена не создаёт сущность.
 
