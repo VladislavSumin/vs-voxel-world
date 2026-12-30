@@ -18,21 +18,26 @@ use bevy::{
     platform::collections::HashSet,
     prelude::{
         App, Assets, DetectChanges, Entity, GlobalTransform, IntoScheduleConfigs, Mesh, Mesh3d,
-        MeshMaterial3d, PostStartup, PostUpdate, Ref, Single, StandardMaterial, Transform,
-        TransformPlugin, Vec3, With,
+        MeshMaterial3d, PostStartup, PostUpdate, Ref, Single, StandardMaterial, TaskPoolPlugin,
+        Transform, TransformPlugin, Vec3, With,
     },
     time::TimePlugin,
 };
+use std::time::{Duration, Instant};
 use vs_world::{
     BlockPos, BlockState, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos, VoxelWorld, WorldId,
 };
 
 fn scene_app() -> App {
     let mut app = App::new();
-    app.add_plugins((TransformPlugin, AssetPlugin::default()))
-        .init_asset::<Mesh>()
-        .init_asset::<StandardMaterial>()
-        .add_plugins(VoxelScenePlugin);
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TransformPlugin,
+        AssetPlugin::default(),
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<StandardMaterial>()
+    .add_plugins(VoxelScenePlugin);
     app
 }
 
@@ -77,15 +82,15 @@ fn fly_to(app: &mut App, position: Vec3) {
 
 /// Вызываем после кадра, в котором изменился якорь.
 fn finish_loading(app: &mut App) {
-    // Даже при одной колонне за кадр хватит числа колонн во всей области.
-    let limit = (2 * usize::from(LOAD_RADIUS) + 1).pow(2);
-    for _ in 0..limit {
-        if app.world().resource::<ChunkLoadQueue>().is_empty() {
-            return;
-        }
+    let start = Instant::now();
+    while !app.world().resource::<ChunkLoadQueue>().is_empty() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "Chunk loading timed out"
+        );
         app.update();
+        std::thread::yield_now();
     }
-    panic!("Chunk loading did not finish within {limit} frames");
 }
 
 fn surface_block(x: i32, z: i32) -> BlockPos {
@@ -173,6 +178,7 @@ fn moving_the_camera_preserves_edits_and_meshes_in_the_overlap() {
     let initial = ChunkLoadAnchor::around(DEMO_WORLD_ID, center, LOAD_RADIUS);
     assert_eq!(*load_anchor(&app, camera), initial);
     let changed_at = load_anchor(&app, camera).last_changed();
+    finish_loading(&mut app);
     let pos = surface_block(-17, 32);
     let (chunk, _) = pos.split();
     let mesh = chunk_mesh(&app, DEMO_WORLD_ID, chunk);
@@ -222,7 +228,7 @@ fn changing_radius_updates_chunks_while_the_camera_is_stationary() {
         let anchor = ChunkLoadAnchor::around(DEMO_WORLD_ID, center, radius);
         app.world_mut().entity_mut(camera).insert(anchor);
         app.update();
-        assert!(app.world().resource::<ChunkLoadQueue>().is_empty());
+        finish_loading(&mut app);
 
         let worlds = app.world().resource::<LoadedWorlds>();
         let world = worlds.get(DEMO_WORLD_ID).unwrap();
@@ -244,7 +250,7 @@ fn changing_radius_updates_chunks_while_the_camera_is_stationary() {
 }
 
 #[test]
-fn teleport_replaces_unfinished_queue_and_loads_the_new_center_first() {
+fn teleport_discards_unapplied_results_and_loads_only_the_destination() {
     let mut app = scene_app();
     let start = ChunkLoadAnchor::around(DEMO_WORLD_ID, ChunkPos::new(0, 0, 0).unwrap(), 2);
     let center = ChunkPos::new(-12, 0, 3).unwrap();
@@ -255,20 +261,6 @@ fn teleport_replaces_unfinished_queue_and_loads_the_new_center_first() {
 
     app.world_mut().entity_mut(entity).insert(destination);
     app.update();
-    let worlds = app.world().resource::<LoadedWorlds>();
-    let world = worlds.get(DEMO_WORLD_ID).unwrap();
-    assert!(start.positions().all(|pos| world.get_chunk(pos).is_none()));
-    let nearest: HashSet<_> = ChunkLoadAnchor::around(DEMO_WORLD_ID, center, 1)
-        .positions()
-        .collect();
-    for pos in destination.positions() {
-        assert_eq!(
-            world.get_chunk(pos).is_some(),
-            nearest.contains(&pos),
-            "{pos:?}"
-        );
-    }
-
     finish_loading(&mut app);
     let worlds = app.world().resource::<LoadedWorlds>();
     let world = worlds.get(DEMO_WORLD_ID).unwrap();
@@ -281,24 +273,54 @@ fn teleport_replaces_unfinished_queue_and_loads_the_new_center_first() {
 }
 
 #[test]
+fn generation_preserves_a_chunk_inserted_before_the_result_is_applied() {
+    let mut app = scene_app();
+    let lower = ChunkPos::new(0, 7, 0).unwrap();
+    let upper = ChunkPos::new(0, 8, 0).unwrap();
+    app.world_mut()
+        .spawn(ChunkLoadAnchor::around(DEMO_WORLD_ID, lower, 0));
+    app.update();
+    // Задача уже отправлена, но её результат заберём только при следующем обновлении.
+    assert!(!app.world().resource::<ChunkLoadQueue>().is_empty());
+    let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
+    let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
+    assert!(world.try_insert_chunk(lower, Chunk::new()).is_ok());
+
+    finish_loading(&mut app);
+    let worlds = app.world().resource::<LoadedWorlds>();
+    let world = worlds.get(DEMO_WORLD_ID).unwrap();
+    let inserted = world.get_chunk(lower).unwrap();
+    assert!(inserted.iter_blocks().next().is_none());
+    assert!(world.get_chunk(upper).is_some());
+}
+
+#[test]
 fn switching_worlds_mid_load_replaces_chunks_at_the_same_coordinates() {
     let mut app = scene_app();
     let other = add_second_world(&mut app);
 
     let (pos, _) = surface_block(-1, 16).split();
+    let entity = app
+        .world_mut()
+        .spawn(ChunkLoadAnchor::around(DEMO_WORLD_ID, pos, 0))
+        .id();
+    app.update();
+    finish_loading(&mut app);
+    let (old_entity, old_mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
+
+    // В старом мире одновременно есть загруженная колонна и задачи для соседей.
     let initial = ChunkLoadAnchor::around(DEMO_WORLD_ID, pos, 2);
-    let entity = app.world_mut().spawn(initial).id();
+    app.world_mut().entity_mut(entity).insert(initial);
     app.update();
     assert!(!app.world().resource::<ChunkLoadQueue>().is_empty());
-    let (old_entity, old_mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
 
     app.world_mut()
         .entity_mut(entity)
         .insert(ChunkLoadAnchor::around(other, pos, 2));
     app.update();
-    let (_, new_mesh) = chunk_mesh(&app, other, pos);
     assert!(app.world().get_entity(old_entity).is_err());
     finish_loading(&mut app);
+    let (_, new_mesh) = chunk_mesh(&app, other, pos);
 
     let world = app.world();
     let worlds = world.resource::<LoadedWorlds>();

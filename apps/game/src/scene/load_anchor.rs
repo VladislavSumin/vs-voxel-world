@@ -5,6 +5,9 @@ use vs_world::{BlockPos, ChunkPos, WorldId};
 // над ним всегда попадают в эти два слоя чанков.
 const SURFACE_LAYERS: [i32; 2] = [7, 8];
 
+/// Позиции чанков поверхности одной колонны снизу вверх.
+pub(super) type ChunkColumn = [ChunkPos; 2];
+
 /// Чанк, в который попадает точка, независимо от загрузки его данных.
 /// Для нечисловых, бесконечных и выходящих за сетку координат возвращает `None`.
 pub(crate) fn chunk_at(position: Vec3) -> Option<ChunkPos> {
@@ -56,20 +59,20 @@ impl ChunkLoadAnchor {
     }
 
     pub(super) fn positions_outside(self, other: Self) -> impl Iterator<Item = ChunkPos> {
-        // Даже при совпадении координат у разных миров нет общих чанков.
         self.positions()
-            .filter(move |&pos| self.world != other.world || !other.contains(pos))
+            .filter(move |&pos| !other.contains(self.world, pos))
     }
 
-    fn contains(self, pos: ChunkPos) -> bool {
+    pub(super) fn contains(self, world: WorldId, pos: ChunkPos) -> bool {
         let radius = u32::from(self.radius);
-        self.center_x.abs_diff(pos.x()) <= radius
+        self.world == world
+            && self.center_x.abs_diff(pos.x()) <= radius
             && self.center_z.abs_diff(pos.z()) <= radius
             && SURFACE_LAYERS.contains(&pos.y())
     }
 
     /// Выдаёт оба слоя каждой колонны вместе, пропуская колонны за границами сетки.
-    pub(super) fn columns(self) -> impl Iterator<Item = [ChunkPos; 2]> {
+    pub(super) fn columns(self) -> impl Iterator<Item = ChunkColumn> {
         let radius = i32::from(self.radius);
         let xs = self.center_x - radius..=self.center_x + radius;
         let zs = self.center_z - radius..=self.center_z + radius;
@@ -126,7 +129,7 @@ mod tests {
         let area = ChunkLoadAnchor::around(WORLD, center, 1);
         let below = area.with_center(ChunkPos::new(-4, -1, 2).unwrap());
         assert_eq!(below, area);
-        assert!(!area.contains(center));
+        assert!(!area.contains(WORLD, center));
         let mut seen = HashSet::new();
         for pos in area.positions() {
             assert!((-5..=-3).contains(&pos.x()));
