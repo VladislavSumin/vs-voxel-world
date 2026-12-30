@@ -1,8 +1,11 @@
 use crate::meshing;
-use bevy::prelude::{
-    App, Assets, Color, Commands, Deref, DerefMut, DirectionalLight, GlobalAmbientLight, IVec3,
-    IntoScheduleConfigs, Mesh, Mesh3d, MeshMaterial3d, Plugin, Res, ResMut, Resource,
-    StandardMaterial, Startup, Transform, Vec3,
+use bevy::{
+    platform::collections::{HashMap, hash_map::Entry},
+    prelude::{
+        App, Assets, Color, Commands, Deref, DerefMut, DirectionalLight, Entity,
+        GlobalAmbientLight, IVec3, IntoScheduleConfigs, Mesh, Mesh3d, MeshMaterial3d, Plugin, Res,
+        ResMut, Resource, StandardMaterial, Startup, Transform, Vec3,
+    },
 };
 use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld, VoxelWorlds, WorldId};
 use vs_worldgen::{HeightField, TerrainGenerator};
@@ -19,10 +22,15 @@ struct LoadedWorlds(VoxelWorlds);
 #[derive(Resource, Deref)]
 struct BlockTypes(BlockRegistry);
 
+/// Сущности отрисовки по полному адресу чанка. Чанки без видимых граней сюда не попадают.
+#[derive(Resource, Default, Deref, DerefMut)]
+struct ChunkMeshEntities(HashMap<(WorldId, ChunkPos), Entity>);
+
 impl Plugin for VoxelScenePlugin {
     fn build(&self, app: &mut App) {
         let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
         app.init_resource::<LoadedWorlds>()
+            .init_resource::<ChunkMeshEntities>()
             .insert_resource(BlockTypes(registry))
             .add_systems(
                 Startup,
@@ -78,6 +86,7 @@ fn generate_demo_world(blocks: Res<BlockTypes>, mut worlds: ResMut<LoadedWorlds>
 fn spawn_demo_meshes(
     worlds: Res<LoadedWorlds>,
     mut commands: Commands,
+    mut entities: ResMut<ChunkMeshEntities>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -100,12 +109,19 @@ fn spawn_demo_meshes(
         let Some(data) = meshing::opaque_chunk(chunk, &neighbors) else {
             continue;
         };
+        let address = (DEMO_WORLD_ID, pos);
+        let Entry::Vacant(entry) = entities.entry(address) else {
+            panic!("Duplicate chunk mesh at {address:?}");
+        };
         let color_index = (pos.x() + pos.z()).rem_euclid(2) as usize;
-        commands.spawn((
-            Mesh3d(meshes.add(data)),
-            MeshMaterial3d(chunk_materials[color_index].clone()),
-            chunk_transform(pos),
-        ));
+        let entity = commands
+            .spawn((
+                Mesh3d(meshes.add(data)),
+                MeshMaterial3d(chunk_materials[color_index].clone()),
+                chunk_transform(pos),
+            ))
+            .id();
+        entry.insert(entity);
     }
 }
 
@@ -127,8 +143,8 @@ fn setup_lighting(mut commands: Commands) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Assets, BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LoadedWorlds, Mesh, Mesh3d,
-        MeshMaterial3d, StandardMaterial, VoxelScenePlugin, demo_chunk_positions,
+        Assets, BlockTypes, ChunkMeshEntities, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LoadedWorlds,
+        Mesh, Mesh3d, MeshMaterial3d, StandardMaterial, VoxelScenePlugin, demo_chunk_positions,
     };
     use bevy::prelude::{App, GlobalTransform, TransformPlugin};
     use vs_world::BlockPos;
@@ -168,22 +184,30 @@ mod tests {
     fn demo_meshes_follow_the_terrain_and_alternate_materials_by_column() {
         let mut app = demo_app();
         let world = app.world_mut();
+        let mesh_count = world.query::<&Mesh3d>().iter(world).len();
         let mut query =
             world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
+        let entities = world.resource::<ChunkMeshEntities>();
+        assert_eq!(entities.len(), mesh_count);
         let meshes = world.resource::<Assets<Mesh>>();
         let mut palette = [None; 2];
         let mut top_area = [[0.0; 5]; 5];
         let mut side_area = 0.0;
-        for (handle, material, transform) in query.iter(world) {
+        for (&(world_id, pos), &entity) in entities.iter() {
+            assert_eq!(world_id, DEMO_WORLD_ID);
+            let (handle, material, transform) = query.get(world, entity).unwrap();
             let origin = transform.translation().as_ivec3();
-            let column = (origin.x / 16 + 2) as usize;
-            let row = (origin.z / 16 + 2) as usize;
+            assert_eq!(BlockPos::new(origin.x, origin.y, origin.z).split().0, pos);
+            let column = (pos.x() + 2) as usize;
+            let row = (pos.z() + 2) as usize;
             let expected = palette[(column + row) % 2].get_or_insert(material);
             assert_eq!(*expected, material);
 
             // Одна колонна может содержать меши в обоих слоях чанков.
             let mesh = meshes.get(&handle.0).unwrap();
-            for triangle in mesh.triangles().unwrap() {
+            let mut triangles = mesh.triangles().unwrap().peekable();
+            assert!(triangles.peek().is_some(), "{pos:?}");
+            for triangle in triangles {
                 let [a, b, c] = triangle.vertices.map(|p| transform.transform_point(p));
                 let area = (b - a).cross(c - a) * 0.5;
                 if area.y == 0.0 {

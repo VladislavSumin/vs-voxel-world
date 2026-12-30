@@ -105,7 +105,7 @@ fn is_air(world: &VoxelWorld, pos: BlockPos) -> Result<bool, ChunkNotLoaded> {
 
 В `vs-world` используем [`foldhash::HashMap`](https://docs.rs/foldhash/0.2.0/foldhash/type.HashMap.html). Это стандартная карта с `foldhash::fast::RandomState`. Для вызовов `new` и `with_capacity` импортируем также трейт `foldhash::HashMapExt`. Случайное начальное значение хешера не влияет на выдачу ID, так как мы обходим вектор определений.
 
-В клиенте можно использовать [`bevy::platform::collections::HashMap`](https://docs.rs/bevy_platform/0.20.1/bevy_platform/collections/hash_map/struct.HashMap.html). В Bevy 0.20.1 это обёртка над `hashbrown` с `FixedHasher` на основе FoldHash. В `vs-world` подключаем `foldhash` напрямую с флагом `std`, как и в Bevy. Библиотека мира собирается без игрового движка.
+Для [поиска сущности по адресу чанка](client.md#связь-чанка-с-сущностью-bevy) клиент использует [`bevy::platform::collections::HashMap`](https://docs.rs/bevy_platform/0.20.1/bevy_platform/collections/hash_map/struct.HashMap.html). В Bevy 0.20.1 это обёртка над `hashbrown` с `FixedHasher` на основе FoldHash. В `vs-world` подключаем `foldhash` напрямую с флагом `std`, как и в Bevy. Библиотека мира собирается без игрового движка.
 
 Правило [`clippy::disallowed_types`](../clippy.toml) запрещает прямое использование `std::collections::HashMap` во всём Workspace, даже с явно указанным хешером. Clippy проверяет путь к типу. Псевдоним `foldhash::HashMap` и карта Bevy разрешены.
 
