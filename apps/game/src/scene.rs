@@ -1,12 +1,38 @@
 use crate::meshing;
 use bevy::prelude::{
-    Assets, Color, Commands, DirectionalLight, GlobalAmbientLight, IVec3, Mesh, Mesh3d,
-    MeshMaterial3d, ResMut, StandardMaterial, Transform, Vec3,
+    App, Assets, Color, Commands, Deref, DerefMut, DirectionalLight, GlobalAmbientLight, IVec3,
+    IntoScheduleConfigs, Mesh, Mesh3d, MeshMaterial3d, Plugin, Res, ResMut, Resource,
+    StandardMaterial, Startup, Transform, Vec3,
 };
-use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld};
+use vs_world::{BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld, VoxelWorlds, WorldId};
 use vs_worldgen::{HeightField, TerrainGenerator};
 
+const STONE: BlockType = BlockType { key: "vs:stone" };
+const DEMO_WORLD_ID: WorldId = WorldId::new(1).expect("Invalid demo world ID");
 const DEMO_HEIGHT_FIELD: HeightField = HeightField { seed: 42 };
+
+pub(super) struct VoxelScenePlugin;
+
+#[derive(Resource, Default, Deref, DerefMut)]
+struct LoadedWorlds(VoxelWorlds);
+
+#[derive(Resource, Deref)]
+struct BlockTypes(BlockRegistry);
+
+impl Plugin for VoxelScenePlugin {
+    fn build(&self, app: &mut App) {
+        let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
+        app.init_resource::<LoadedWorlds>()
+            .insert_resource(BlockTypes(registry))
+            .add_systems(
+                Startup,
+                (
+                    (generate_demo_world, spawn_demo_meshes).chain(),
+                    setup_lighting,
+                ),
+            );
+    }
+}
 
 pub(super) fn initial_camera_transform() -> Transform {
     let half_edge = f32::from(CHUNK_EDGE) * 0.5;
@@ -28,15 +54,9 @@ fn chunk_transform(pos: ChunkPos) -> Transform {
     Transform::from_translation(position.as_vec3() * f32::from(CHUNK_EDGE))
 }
 
-pub(super) fn spawn_demo_chunks(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    const STONE: BlockType = BlockType { key: "vs:stone" };
-    let registry = BlockRegistry::new(vec![STONE]).expect("Invalid demo block registry");
+fn generate_demo_world(blocks: Res<BlockTypes>, mut worlds: ResMut<LoadedWorlds>) {
     let generator = TerrainGenerator {
-        ground: registry.id(STONE.key).expect("Missing demo stone block"),
+        ground: blocks.id(STONE.key).expect("Missing demo stone block"),
         height_field: DEMO_HEIGHT_FIELD,
     };
 
@@ -49,6 +69,19 @@ pub(super) fn spawn_demo_chunks(
             "Duplicate demo chunk at {pos:?}"
         );
     }
+    assert!(
+        worlds.try_insert(DEMO_WORLD_ID, world).is_ok(),
+        "Duplicate demo world ID {DEMO_WORLD_ID:?}"
+    );
+}
+
+fn spawn_demo_meshes(
+    worlds: Res<LoadedWorlds>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let world = worlds.get(DEMO_WORLD_ID).expect("Missing demo world");
 
     // Оба чанка одной колонны получают один цвет. Весь грунт состоит из камня.
     let green = Color::srgb_u8(0x34, 0xD3, 0x99);
@@ -63,7 +96,7 @@ pub(super) fn spawn_demo_chunks(
 
     for pos in demo_chunk_positions() {
         let chunk = world.get_chunk(pos).expect("Missing demo chunk");
-        let neighbors = meshing::ChunkNeighbors::from_world(&world, pos);
+        let neighbors = meshing::ChunkNeighbors::from_world(world, pos);
         let Some(data) = meshing::opaque_chunk(chunk, &neighbors) else {
             continue;
         };
@@ -76,7 +109,7 @@ pub(super) fn spawn_demo_chunks(
     }
 }
 
-pub(super) fn setup_lighting(mut commands: Commands) {
+fn setup_lighting(mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: 3_500.0,
@@ -94,20 +127,46 @@ pub(super) fn setup_lighting(mut commands: Commands) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Assets, DEMO_HEIGHT_FIELD, Mesh, Mesh3d, MeshMaterial3d, StandardMaterial,
-        spawn_demo_chunks,
+        Assets, BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LoadedWorlds, Mesh, Mesh3d,
+        MeshMaterial3d, StandardMaterial, VoxelScenePlugin, demo_chunk_positions,
     };
-    use bevy::prelude::{App, GlobalTransform, Startup, TransformPlugin};
+    use bevy::prelude::{App, GlobalTransform, TransformPlugin};
+    use vs_world::BlockPos;
 
-    #[test]
-    fn demo_meshes_follow_the_terrain_and_alternate_materials_by_column() {
+    fn demo_app() -> App {
         let mut app = App::new();
         app.add_plugins(TransformPlugin)
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
-            .add_systems(Startup, spawn_demo_chunks);
+            .add_plugins(VoxelScenePlugin);
+        app.update();
+        app
+    }
+
+    #[test]
+    fn demo_world_preserves_chunks_and_edits_across_frames() {
+        let mut app = demo_app();
+        let pos = BlockPos::new(-1, 112, 0);
+        let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
+        let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
+        let stone = world.get_block(pos).unwrap().unwrap();
+        world.set_block(pos, None).unwrap();
+
         app.update();
 
+        let blocks = app.world().resource::<BlockTypes>();
+        assert_eq!(blocks.get(stone.block_type()).unwrap().key, "vs:stone");
+        let worlds = app.world().resource::<LoadedWorlds>();
+        let world = worlds.get(DEMO_WORLD_ID).unwrap();
+        assert_eq!(world.get_block(pos), Ok(None));
+        for chunk_pos in demo_chunk_positions() {
+            assert!(world.get_chunk(chunk_pos).is_some(), "{chunk_pos:?}");
+        }
+    }
+
+    #[test]
+    fn demo_meshes_follow_the_terrain_and_alternate_materials_by_column() {
+        let mut app = demo_app();
         let world = app.world_mut();
         let mut query =
             world.query::<(&Mesh3d, &MeshMaterial3d<StandardMaterial>, &GlobalTransform)>();
