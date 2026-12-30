@@ -1,5 +1,6 @@
-use crate::meshing;
+use crate::meshing::{self, ChunkNeighbors, MeshData};
 use bevy::{
+    ecs::system::SystemParam,
     platform::collections::{HashMap, HashSet, hash_map::Entry},
     prelude::{
         Assets, Color, Commands, Deref, DerefMut, Entity, Handle, IVec3, Mesh, Mesh3d,
@@ -7,23 +8,15 @@ use bevy::{
         Transform,
     },
 };
-use vs_world::{CHUNK_EDGE, ChunkPos, CubeFace, VoxelWorlds, WorldId};
+use vs_world::{CHUNK_EDGE, Chunk, ChunkPos, CubeFace, VoxelWorld, VoxelWorlds, WorldId};
 use vs_world_streaming::{ChunkChanges, LoadedWorlds};
 
 #[derive(Resource, Deref)]
-pub(super) struct ChunkMaterials([Handle<StandardMaterial>; 2]);
+struct ChunkMaterials([Handle<StandardMaterial>; 2]);
 
 /// Сущности отрисовки по полному адресу чанка. Чанки без видимых граней сюда не попадают.
 #[derive(Resource, Default, Deref, DerefMut)]
 pub(super) struct ChunkMeshEntities(HashMap<(WorldId, ChunkPos), Entity>);
-
-impl ChunkMeshEntities {
-    fn despawn(&mut self, address: (WorldId, ChunkPos), commands: &mut Commands) {
-        if let Some(entity) = self.remove(&address) {
-            commands.entity(entity).despawn();
-        }
-    }
-}
 
 pub(super) fn setup_chunk_materials(
     mut commands: Commands,
@@ -44,32 +37,65 @@ pub(super) fn setup_chunk_materials(
 pub(super) fn sync_chunk_meshes(
     mut changes: PopulatedMessageReader<ChunkChanges>,
     worlds: Res<LoadedWorlds>,
-    mut commands: Commands,
-    mut entities: ResMut<ChunkMeshEntities>,
-    mesh_handles: Query<&Mesh3d>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    materials: Res<ChunkMaterials>,
+    mut writer: ChunkMeshWriter,
 ) {
     for (world_id, pos) in affected_chunks(changes.read(), &worlds) {
-        let address = (world_id, pos);
-        let world = &worlds[world_id];
         // За кадр чанк могли выгрузить и загрузить снова. Решение принимаем по состоянию мира.
-        let data = world.get_chunk(pos).and_then(|chunk| {
-            let neighbors = meshing::ChunkNeighbors::from_world(world, pos);
-            meshing::opaque_chunk(chunk, &neighbors)
-        });
+        let input = ChunkMeshInput::from_world(&worlds[world_id], pos);
+        let data = input.and_then(ChunkMeshInput::build);
+        writer.apply((world_id, pos), data);
+    }
+}
+
+/// Ссылки на чанк и его соседей, достаточные для построения геометрии без доступа к миру.
+struct ChunkMeshInput<'a> {
+    chunk: &'a Chunk,
+    neighbors: ChunkNeighbors<'a>,
+}
+
+impl<'a> ChunkMeshInput<'a> {
+    fn from_world(world: &'a VoxelWorld, pos: ChunkPos) -> Option<Self> {
+        Some(Self {
+            chunk: world.get_chunk(pos)?,
+            neighbors: ChunkNeighbors::from_world(world, pos),
+        })
+    }
+
+    fn build(self) -> Option<MeshData> {
+        meshing::opaque_chunk(self.chunk, &self.neighbors)
+    }
+}
+
+/// Параметры системы для применения готовой геометрии к ассетам и сущностям Bevy.
+#[derive(SystemParam)]
+pub(super) struct ChunkMeshWriter<'w, 's> {
+    commands: Commands<'w, 's>,
+    entities: ResMut<'w, ChunkMeshEntities>,
+    // `'static` задаём в типе запроса. Ссылка из get() живёт в пределах заимствования Query.
+    mesh_handles: Query<'w, 's, &'static Mesh3d>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: Res<'w, ChunkMaterials>,
+}
+
+impl ChunkMeshWriter<'_, '_> {
+    /// При выгрузке чанка и при исчезновении последней видимой грани удаляем его меш.
+    fn apply(&mut self, address: (WorldId, ChunkPos), data: Option<MeshData>) {
         let Some(data) = data else {
-            entities.despawn(address, &mut commands);
-            continue;
+            if let Some(entity) = self.entities.remove(&address) {
+                self.commands.entity(entity).despawn();
+            }
+            return;
         };
-        match entities.entry(address) {
+        match self.entities.entry(address) {
             Entry::Vacant(entry) => {
                 // Оба чанка одной колонны получают один цвет.
+                let (_, pos) = address;
                 let color_index = (pos.x() + pos.z()).rem_euclid(2) as usize;
-                let entity = commands
+                let entity = self
+                    .commands
                     .spawn((
-                        Mesh3d(meshes.add(data)),
-                        MeshMaterial3d(materials[color_index].clone()),
+                        Mesh3d(self.meshes.add(data)),
+                        MeshMaterial3d(self.materials[color_index].clone()),
                         chunk_transform(pos),
                     ))
                     .id();
@@ -77,10 +103,12 @@ pub(super) fn sync_chunk_meshes(
             }
             Entry::Occupied(entry) => {
                 // У каждого чанка свой меш. Bevy заметит замену геометрии и обновит Aabb.
-                let handle = mesh_handles
+                let handle = self
+                    .mesh_handles
                     .get(*entry.get())
                     .unwrap_or_else(|_| panic!("Missing Mesh3d at {address:?}"));
-                let mut mesh = meshes
+                let mut mesh = self
+                    .meshes
                     .get_mut(&handle.0)
                     .unwrap_or_else(|| panic!("Missing mesh asset at {address:?}"));
                 *mesh = data.into();
