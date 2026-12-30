@@ -1,23 +1,20 @@
 use super::{
-    BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, LoadedWorlds, STONE,
-    VoxelScenePlugin, chunk_at,
-    chunk_meshes::{ChunkMeshEntities, sync_chunk_meshes},
-    initial_camera_transform,
+    BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, STONE, VoxelScenePlugin, chunk_at,
+    chunk_meshes::ChunkMeshEntities, initial_camera_transform,
 };
 use crate::{
     camera::{CameraControlPlugin, ControlledCamera},
     window::window_plugin,
 };
 use bevy::{
-    asset::{AssetApp, AssetEventSystems, AssetId, AssetPlugin},
+    asset::{AssetApp, AssetEvent, AssetEventSystems, AssetId, AssetPlugin},
     camera::{primitives::Aabb, visibility::calculate_bounds},
-    ecs::system::RunSystemOnce,
     input::InputPlugin,
     platform::collections::HashSet,
     prelude::{
         App, Assets, DetectChanges, Entity, GlobalTransform, IntoScheduleConfigs, Mesh, Mesh3d,
-        MeshMaterial3d, PostStartup, PostUpdate, Ref, Single, StandardMaterial, TaskPoolPlugin,
-        Transform, TransformPlugin, Vec3, With,
+        MeshMaterial3d, Messages, PostStartup, PostUpdate, Ref, Single, StandardMaterial,
+        TaskPoolPlugin, Transform, TransformPlugin, Vec3, With,
     },
     time::TimePlugin,
 };
@@ -25,7 +22,7 @@ use std::time::{Duration, Instant};
 use vs_world::{
     BlockPos, BlockState, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos, VoxelWorld, WorldId,
 };
-use vs_world_streaming::{ChunkChanges, ChunkLoadAnchor, ChunkLoadQueue};
+use vs_world_streaming::{ChunkChanges, ChunkLoadAnchor, ChunkLoadQueue, LoadedWorlds};
 
 #[test]
 fn chunk_at_floors_coordinates_at_chunk_boundaries() {
@@ -132,7 +129,7 @@ fn chunk_mesh(app: &App, world_id: WorldId, pos: ChunkPos) -> (Entity, AssetId<M
     (entity, world.get::<Mesh3d>(entity).unwrap().0.id())
 }
 
-// Подменяем только загрузчик, чтобы задать соседей независимо от генератора рельефа.
+// Подменяем только загрузчик. До следующего app.update() можно отправить несколько сообщений.
 fn change_demo_chunks(app: &mut App, loaded: Vec<(ChunkPos, Chunk)>, unloaded: Vec<ChunkPos>) {
     let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
     let world = &mut worlds[DEMO_WORLD_ID];
@@ -149,10 +146,7 @@ fn change_demo_chunks(app: &mut App, loaded: Vec<(ChunkPos, Chunk)>, unloaded: V
         assert!(world.try_insert_chunk(pos, chunk).is_ok());
         changes.loaded.push(pos);
     }
-    app.world_mut()
-        .run_system_once_with(sync_chunk_meshes, Some(changes))
-        .unwrap();
-    app.update();
+    app.world_mut().write_message(changes).unwrap();
 }
 
 #[test]
@@ -170,22 +164,75 @@ fn empty_neighbors_reveal_resize_and_hide_a_solid_chunk_mesh() {
     }
 
     change_demo_chunks(&mut app, vec![(pos, solid)], vec![]);
+    app.update();
     assert!(app.world().resource::<ChunkMeshEntities>().is_empty());
 
     // Сначала видна только плоскость X = 16. Верхняя грань расширит границы до X = 0.
     change_demo_chunks(&mut app, vec![(right, Chunk::new())], vec![]);
+    app.update();
     let (entity, mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
     let edge = f32::from(CHUNK_EDGE);
     assert_eq!(app.world().get::<Aabb>(entity).unwrap().min().x, edge);
 
     change_demo_chunks(&mut app, vec![(above, Chunk::new())], vec![]);
+    app.update();
     assert_eq!(chunk_mesh(&app, DEMO_WORLD_ID, pos), (entity, mesh));
     assert_eq!(app.world().get::<Aabb>(entity).unwrap().min().x, 0.0);
 
     change_demo_chunks(&mut app, vec![], vec![right, above]);
+    app.update();
     assert!(app.world().resource::<ChunkMeshEntities>().is_empty());
     assert!(app.world().get_entity(entity).is_err());
+    // Освобождение последнего Handle<Mesh> Bevy обрабатывает в следующем PreUpdate.
+    app.update();
     assert!(!app.world().resource::<Assets<Mesh>>().contains(mesh));
+}
+
+#[test]
+fn same_frame_changes_update_each_mesh_once_from_the_final_world() {
+    let mut app = scene_app();
+    app.add_systems(PostUpdate, calculate_bounds.after(AssetEventSystems));
+    app.update();
+    let stone = BlockState::full(app.world().resource::<BlockTypes>().id(STONE.key).unwrap());
+    let chunk = |x| {
+        let mut chunk = Chunk::new();
+        chunk.set(LocalBlockPos::new(x, 1, 1).unwrap(), Some(stone));
+        chunk
+    };
+    let [removed, reloaded, temporary, added] =
+        [-2, 0, 1, 3].map(|x| ChunkPos::new(x, 0, 0).unwrap());
+    change_demo_chunks(
+        &mut app,
+        vec![(removed, chunk(1)), (reloaded, chunk(1))],
+        vec![],
+    );
+    app.update();
+    let (entity, mesh) = chunk_mesh(&app, DEMO_WORLD_ID, reloaded);
+
+    // Один чанк исчезнет и вернётся с другим блоком, другой появится лишь между сообщениями.
+    change_demo_chunks(
+        &mut app,
+        vec![(temporary, chunk(1))],
+        vec![removed, reloaded],
+    );
+    change_demo_chunks(
+        &mut app,
+        vec![(reloaded, chunk(4)), (added, chunk(1))],
+        vec![temporary],
+    );
+    app.update();
+
+    let entities = app.world().resource::<ChunkMeshEntities>();
+    assert!(!entities.contains_key(&(DEMO_WORLD_ID, removed)));
+    assert!(!entities.contains_key(&(DEMO_WORLD_ID, temporary)));
+    assert!(entities.contains_key(&(DEMO_WORLD_ID, added)));
+    assert_eq!(chunk_mesh(&app, DEMO_WORLD_ID, reloaded), (entity, mesh));
+    assert_eq!(app.world().get::<Aabb>(entity).unwrap().min().x, 4.0);
+    let events = app.world().resource::<Messages<AssetEvent<Mesh>>>();
+    let updates = events
+        .iter_current_update_messages()
+        .filter(|event| event.is_modified(mesh));
+    assert_eq!(updates.count(), 1);
 }
 
 #[test]

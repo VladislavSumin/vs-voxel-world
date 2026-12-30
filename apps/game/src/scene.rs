@@ -1,18 +1,17 @@
 mod chunk_meshes;
-mod loading;
 #[cfg(test)]
 mod tests;
 
 use crate::camera::{CameraControlSystems, ControlledCamera};
 use bevy::prelude::{
-    App, Changed, Commands, Deref, DerefMut, DetectChangesMut, DirectionalLight, Entity,
-    GlobalAmbientLight, IntoScheduleConfigs, IntoSystem, Plugin, Resource, Single, Startup,
-    Transform, Update, Vec3, With,
+    App, Changed, Commands, Deref, DetectChangesMut, DirectionalLight, Entity, GlobalAmbientLight,
+    IntoScheduleConfigs, Plugin, ResMut, Resource, Single, Startup, Transform, Update, Vec3, With,
 };
 use chunk_meshes::{ChunkMeshEntities, setup_chunk_materials, sync_chunk_meshes};
-use loading::{chunk_loading_needed, setup_demo_world, sync_world_chunks};
-use vs_world::{BlockPos, BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorlds, WorldId};
-use vs_world_streaming::{ChunkLoadAnchor, ChunkLoadQueue};
+use vs_world::{BlockPos, BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld, WorldId};
+use vs_world_streaming::{
+    ChunkLoadAnchor, ChunkStreamingPlugin, ChunkStreamingSystems, LoadedWorlds,
+};
 use vs_worldgen::{HeightField, TerrainGenerator};
 
 const STONE: BlockType = BlockType { key: "vs:stone" };
@@ -21,9 +20,6 @@ const DEMO_HEIGHT_FIELD: HeightField = HeightField { seed: 42 };
 const LOAD_RADIUS: u16 = 6;
 
 pub(super) struct VoxelScenePlugin;
-
-#[derive(Resource, Default, Deref, DerefMut)]
-struct LoadedWorlds(VoxelWorlds);
 
 #[derive(Resource, Deref)]
 struct BlockTypes(BlockRegistry);
@@ -35,8 +31,7 @@ impl Plugin for VoxelScenePlugin {
             ground: registry.id(STONE.key).expect("Missing demo stone block"),
             height_field: DEMO_HEIGHT_FIELD,
         };
-        app.init_resource::<LoadedWorlds>()
-            .insert_resource(ChunkLoadQueue::new(generator))
+        app.add_plugins(ChunkStreamingPlugin { generator })
             .init_resource::<ChunkMeshEntities>()
             .insert_resource(BlockTypes(registry))
             .add_systems(
@@ -45,16 +40,19 @@ impl Plugin for VoxelScenePlugin {
             )
             .add_systems(
                 Update,
-                (
-                    update_camera_load_anchor,
-                    sync_world_chunks
-                        .pipe(sync_chunk_meshes)
-                        .run_if(chunk_loading_needed),
-                )
-                    .chain()
-                    .after(CameraControlSystems),
-            );
+                update_camera_load_anchor
+                    .after(CameraControlSystems)
+                    .before(ChunkStreamingSystems),
+            )
+            .add_systems(Update, sync_chunk_meshes.after(ChunkStreamingSystems));
     }
+}
+
+fn setup_demo_world(mut worlds: ResMut<LoadedWorlds>) {
+    assert!(
+        worlds.try_insert(DEMO_WORLD_ID, VoxelWorld::new()).is_ok(),
+        "Duplicate demo world ID {DEMO_WORLD_ID:?}"
+    );
 }
 
 pub(super) fn initial_camera_transform() -> Transform {

@@ -1,7 +1,7 @@
 use crate::load_anchor::{ChunkColumn, ChunkLoadAnchor};
 use bevy::{
     platform::collections::HashMap,
-    prelude::Resource,
+    prelude::{Message, Resource},
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use std::cmp::Reverse;
@@ -25,6 +25,7 @@ pub struct ChunkLoadQueue {
 
 /// Изменения за один вызов [`ChunkLoadQueue::update`]. При смене мира списки
 /// относятся к разным мирам, даже если координаты совпадают.
+#[derive(Message)]
 pub struct ChunkChanges {
     /// Мир текущего якоря.
     pub loaded_world: WorldId,
