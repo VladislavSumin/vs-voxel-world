@@ -59,9 +59,7 @@ pub(super) fn sync_chunk_meshes(
 
     for (world_id, pos) in chunks_to_mesh(&changes, &worlds) {
         let address = (world_id, pos);
-        let world = worlds
-            .get(world_id)
-            .unwrap_or_else(|| panic!("Missing world {world_id:?}"));
+        let world = &worlds[world_id];
         let chunk = world
             .get_chunk(pos)
             .unwrap_or_else(|| panic!("Missing chunk at {pos:?} in {world_id:?}"));
@@ -111,9 +109,7 @@ fn chunks_to_mesh(changes: &ChunkChanges, worlds: &VoxelWorlds) -> HashSet<(Worl
         (changes.loaded_world, &changes.loaded),
         (changes.unloaded_world, &changes.unloaded),
     ] {
-        let world = worlds
-            .get(world_id)
-            .unwrap_or_else(|| panic!("Missing world {world_id:?}"));
+        let world = &worlds[world_id];
         for pos in positions {
             for face in CubeFace::ALL {
                 if let Some(neighbor) = pos.neighbor(face)

@@ -135,7 +135,7 @@ fn chunk_mesh(app: &App, world_id: WorldId, pos: ChunkPos) -> (Entity, AssetId<M
 // Подменяем только загрузчик, чтобы задать соседей независимо от генератора рельефа.
 fn change_demo_chunks(app: &mut App, loaded: Vec<(ChunkPos, Chunk)>, unloaded: Vec<ChunkPos>) {
     let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
-    let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
+    let world = &mut worlds[DEMO_WORLD_ID];
     for &pos in &unloaded {
         world.remove_chunk(pos).unwrap();
     }
@@ -210,7 +210,7 @@ fn moving_the_camera_preserves_edits_and_meshes_in_the_overlap() {
     let (chunk, _) = pos.split();
     let mesh = chunk_mesh(&app, DEMO_WORLD_ID, chunk);
     let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
-    let world = worlds.get_mut(DEMO_WORLD_ID).unwrap();
+    let world = &mut worlds[DEMO_WORLD_ID];
     let stone = world.get_block(pos).unwrap().unwrap();
     world.set_block(pos, None).unwrap();
 
@@ -233,7 +233,7 @@ fn moving_the_camera_preserves_edits_and_meshes_in_the_overlap() {
     let blocks = app.world().resource::<BlockTypes>();
     assert_eq!(blocks.get(stone.block_type()).unwrap().key, "vs:stone");
     let worlds = app.world().resource::<LoadedWorlds>();
-    let world = worlds.get(DEMO_WORLD_ID).unwrap();
+    let world = &worlds[DEMO_WORLD_ID];
     assert_eq!(world.get_block(pos), Ok(None));
     for chunk_pos in shifted.positions() {
         assert!(world.get_chunk(chunk_pos).is_some(), "{chunk_pos:?}");
@@ -258,7 +258,7 @@ fn changing_radius_updates_chunks_while_the_camera_is_stationary() {
         finish_loading(&mut app);
 
         let worlds = app.world().resource::<LoadedWorlds>();
-        let world = worlds.get(DEMO_WORLD_ID).unwrap();
+        let world = &worlds[DEMO_WORLD_ID];
         for pos in column.positions() {
             assert_eq!(world.get_chunk(pos).is_some(), loaded, "{pos:?}");
         }
@@ -306,8 +306,8 @@ fn switching_worlds_mid_load_replaces_chunks_at_the_same_coordinates() {
 
     let world = app.world();
     let worlds = world.resource::<LoadedWorlds>();
-    let previous = worlds.get(DEMO_WORLD_ID).unwrap();
-    let current = worlds.get(other).unwrap();
+    let previous = &worlds[DEMO_WORLD_ID];
+    let current = &worlds[other];
     let entities = world.resource::<ChunkMeshEntities>();
     for chunk in initial.positions() {
         assert!(previous.get_chunk(chunk).is_none());
@@ -344,7 +344,7 @@ fn flying_back_and_forth_unloads_chunks_and_reuses_materials() {
         let world = app.world();
         let worlds = world.resource::<LoadedWorlds>();
         let entities = world.resource::<ChunkMeshEntities>();
-        assert!(worlds.get(DEMO_WORLD_ID).unwrap().get_chunk(pos).is_none());
+        assert!(worlds[DEMO_WORLD_ID].get_chunk(pos).is_none());
         assert!(!entities.contains_key(&(DEMO_WORLD_ID, pos)));
         assert!(world.get_entity(entity).is_err());
 

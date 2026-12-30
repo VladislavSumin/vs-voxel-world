@@ -70,23 +70,15 @@ impl ChunkLoadQueue {
         let mut unloaded = Vec::new();
         if previous != Some(anchor) {
             // До выгрузки прежней области убеждаемся, что новый мир уже создан.
-            let world = worlds
-                .get(loaded_world)
-                .unwrap_or_else(|| panic!("Missing world {loaded_world:?}"));
-            self.rebuild(anchor, world);
+            self.rebuild(anchor, &worlds[loaded_world]);
             if let Some(previous) = previous {
-                let world = worlds
-                    .get_mut(unloaded_world)
-                    .unwrap_or_else(|| panic!("Missing world {unloaded_world:?}"));
-                unloaded = unload_outside(world, previous, anchor);
+                unloaded = unload_outside(&mut worlds[unloaded_world], previous, anchor);
             }
         }
 
         // Забираем результаты до запуска новых задач. Так за вызов применяем
         // не больше MAX_IN_FLIGHT колонн независимо от скорости генерации.
-        let world = worlds
-            .get_mut(loaded_world)
-            .unwrap_or_else(|| panic!("Missing world {loaded_world:?}"));
+        let world = &mut worlds[loaded_world];
         let loaded = self.apply_ready(anchor, world);
         self.spawn_pending(loaded_world, world);
 
@@ -322,7 +314,7 @@ mod tests {
         let (mut queue, mut worlds) = start_loading(anchor, generator.clone());
         finish_loading(&mut queue, anchor, &mut worlds);
 
-        let world = worlds.get(WORLD).unwrap();
+        let world = &worlds[WORLD];
         for pos in anchor.positions() {
             let expected = generator.generate(pos);
             let actual = world.get_chunk(pos).unwrap();
@@ -337,7 +329,7 @@ mod tests {
         let destination = start.with_center(ChunkPos::new(-12, 0, 3).unwrap());
         let loaded = finish_loading(&mut queue, destination, &mut worlds);
 
-        let world = worlds.get(WORLD).unwrap();
+        let world = &worlds[WORLD];
         assert!(start.positions().all(|pos| world.get_chunk(pos).is_none()));
         assert_eq!(loaded.len(), destination.positions().count());
         for pos in destination.positions() {
@@ -352,12 +344,11 @@ mod tests {
         let upper = ChunkPos::new(0, 8, 0).unwrap();
         let anchor = ChunkLoadAnchor::around(WORLD, lower, 0);
         let (mut queue, mut worlds) = start_loading(anchor, generator());
-        let world = worlds.get_mut(WORLD).unwrap();
-        assert!(world.try_insert_chunk(lower, Chunk::new()).is_ok());
+        assert!(worlds[WORLD].try_insert_chunk(lower, Chunk::new()).is_ok());
 
         let loaded = finish_loading(&mut queue, anchor, &mut worlds);
         assert_eq!(loaded, [upper]);
-        let world = worlds.get(WORLD).unwrap();
+        let world = &worlds[WORLD];
         let inserted = world.get_chunk(lower).unwrap();
         assert!(inserted.iter_blocks().next().is_none());
         assert!(world.get_chunk(upper).is_some());

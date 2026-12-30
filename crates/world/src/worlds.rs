@@ -2,6 +2,7 @@ use crate::VoxelWorld;
 use foldhash::HashMap;
 use std::collections::hash_map::Entry;
 use std::num::NonZeroU32;
+use std::ops::{Index, IndexMut};
 
 /// Идентификатор игрового мира в пределах одной игры.
 ///
@@ -28,6 +29,10 @@ impl WorldId {
 
 /// Загруженные игровые миры. В каждом [мире](VoxelWorld) своя сетка чанков.
 ///
+/// Если мир должен быть загружен, обращайтесь к нему через `worlds[id]`.
+/// При отсутствии мира индексация вызывает панику с его ID. Если мир может
+/// отсутствовать, используйте [`get`](Self::get) или [`get_mut`](Self::get_mut).
+///
 /// ```
 /// use vs_world::{Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId};
 ///
@@ -38,13 +43,12 @@ impl WorldId {
 /// assert!(worlds.try_insert(moon_id, VoxelWorld::new()).is_ok());
 ///
 /// let pos = ChunkPos::new(0, 8, 0).unwrap();
-/// let moon = worlds.get_mut(moon_id).unwrap();
+/// let moon = &mut worlds[moon_id];
 /// assert!(moon.try_insert_chunk(pos, Chunk::new()).is_ok());
 /// assert!(moon.get_chunk(pos).is_some());
 ///
 /// // На Земле чанк с теми же координатами ещё не загружен.
-/// let earth = worlds.get(earth_id).unwrap();
-/// assert!(earth.get_chunk(pos).is_none());
+/// assert!(worlds[earth_id].get_chunk(pos).is_none());
 /// ```
 #[derive(Default)]
 pub struct VoxelWorlds {
@@ -88,6 +92,26 @@ impl VoxelWorlds {
     }
 }
 
+impl Index<WorldId> for VoxelWorlds {
+    type Output = VoxelWorld;
+
+    fn index(&self, id: WorldId) -> &Self::Output {
+        match self.get(id) {
+            Some(world) => world,
+            None => panic!("Missing world {id:?}"),
+        }
+    }
+}
+
+impl IndexMut<WorldId> for VoxelWorlds {
+    fn index_mut(&mut self, id: WorldId) -> &mut Self::Output {
+        match self.get_mut(id) {
+            Some(world) => world,
+            None => panic!("Missing world {id:?}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{VoxelWorlds, WorldId};
@@ -120,34 +144,31 @@ mod tests {
         }
 
         let read_both = |worlds: &VoxelWorlds| {
-            let earth = worlds.get(earth_id).unwrap();
-            let moon = worlds.get(moon_id).unwrap();
-            (earth.get_block(pos), moon.get_block(pos))
+            (
+                worlds[earth_id].get_block(pos),
+                worlds[moon_id].get_block(pos),
+            )
         };
         assert_eq!(read_both(&worlds), (Ok(None), Ok(None)));
 
-        let earth = worlds.get_mut(earth_id).unwrap();
-        earth.set_block(pos, Some(wood)).unwrap();
+        worlds[earth_id].set_block(pos, Some(wood)).unwrap();
         assert_eq!(read_both(&worlds), (Ok(Some(wood)), Ok(None)));
 
-        let moon = worlds.get_mut(moon_id).unwrap();
-        moon.set_block(pos, Some(stone)).unwrap();
+        worlds[moon_id].set_block(pos, Some(stone)).unwrap();
         assert_eq!(read_both(&worlds), (Ok(Some(wood)), Ok(Some(stone))));
 
-        let moon = worlds.get_mut(moon_id).unwrap();
-        let chunk = moon.remove_chunk(chunk_pos).unwrap();
+        let chunk = worlds[moon_id].remove_chunk(chunk_pos).unwrap();
         let missing = ChunkNotLoaded { pos: chunk_pos };
         assert_eq!(read_both(&worlds), (Ok(Some(wood)), Err(missing)));
 
-        let moon = worlds.get_mut(moon_id).unwrap();
-        assert!(moon.try_insert_chunk(chunk_pos, chunk).is_ok());
+        assert!(worlds[moon_id].try_insert_chunk(chunk_pos, chunk).is_ok());
         assert_eq!(read_both(&worlds), (Ok(Some(wood)), Ok(Some(stone))));
 
         let removed = worlds.remove(moon_id).unwrap();
         assert_eq!(removed.get_block(pos), Ok(Some(stone)));
         assert!(worlds.get(moon_id).is_none());
         assert!(worlds.get_mut(moon_id).is_none());
-        assert_eq!(worlds.get(earth_id).unwrap().get_block(pos), Ok(Some(wood)));
+        assert_eq!(worlds[earth_id].get_block(pos), Ok(Some(wood)));
     }
 
     #[test]
@@ -161,7 +182,7 @@ mod tests {
         let rejected = worlds
             .try_insert(id, world_with_chunk(incoming))
             .unwrap_err();
-        let loaded = worlds.get(id).unwrap();
+        let loaded = &worlds[id];
         assert!(loaded.get_chunk(original).is_some());
         assert!(loaded.get_chunk(incoming).is_none());
         assert!(rejected.get_chunk(incoming).is_some());
