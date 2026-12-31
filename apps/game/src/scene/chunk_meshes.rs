@@ -8,6 +8,7 @@ use bevy::{
         Transform,
     },
 };
+use std::sync::Arc;
 use vs_world::{CHUNK_EDGE, Chunk, ChunkPos, CubeFace, VoxelWorld, VoxelWorlds, WorldId};
 use vs_world_streaming::{ChunkChanges, LoadedWorlds};
 
@@ -47,22 +48,22 @@ pub(super) fn sync_chunk_meshes(
     }
 }
 
-/// Ссылки на чанк и его соседей, достаточные для построения геометрии без доступа к миру.
-struct ChunkMeshInput<'a> {
-    chunk: &'a Chunk,
-    neighbors: ChunkNeighbors<'a>,
+/// Снимки чанка и его соседей сохраняют состояние на момент подготовки меша.
+struct ChunkMeshInput {
+    chunk: Arc<Chunk>,
+    neighbors: ChunkNeighbors,
 }
 
-impl<'a> ChunkMeshInput<'a> {
-    fn from_world(world: &'a VoxelWorld, pos: ChunkPos) -> Option<Self> {
+impl ChunkMeshInput {
+    fn from_world(world: &VoxelWorld, pos: ChunkPos) -> Option<Self> {
         Some(Self {
-            chunk: world.get_chunk(pos)?,
+            chunk: world.snapshot_chunk(pos)?,
             neighbors: ChunkNeighbors::from_world(world, pos),
         })
     }
 
     fn build(self) -> Option<MeshData> {
-        meshing::opaque_chunk(self.chunk, &self.neighbors)
+        meshing::opaque_chunk(&self.chunk, &self.neighbors)
     }
 }
 
@@ -153,8 +154,49 @@ fn chunk_transform(pos: ChunkPos) -> Transform {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkChanges, affected_chunks};
-    use vs_world::{Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId};
+    use super::{ChunkChanges, ChunkMeshInput, affected_chunks};
+    use crate::scene::STONE;
+    use bevy::prelude::Mesh;
+    use vs_world::{
+        BlockPos, BlockRegistry, BlockState, Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId,
+    };
+
+    #[test]
+    fn mesh_input_preserves_the_chunk_and_its_neighbor_across_edits_and_reloads() {
+        let registry = BlockRegistry::new(vec![STONE]).unwrap();
+        let stone = BlockState::full(registry.id(STONE.key).unwrap());
+        let block = BlockPos::new(0, 1, 1);
+        let adjacent = BlockPos::new(-1, 1, 1);
+        let center = block.split().0;
+        let neighbor = adjacent.split().0;
+        let mut world = VoxelWorld::new();
+        for pos in [center, neighbor] {
+            assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+        }
+
+        // В первом снимке грань на X = 0 открыта, во втором её закрывает сосед.
+        world.set_block(block, Some(stone)).unwrap();
+        let exposed = ChunkMeshInput::from_world(&world, center).unwrap();
+        world.set_block(adjacent, Some(stone)).unwrap();
+        let covered = ChunkMeshInput::from_world(&world, center).unwrap();
+
+        world.set_block(block, None).unwrap();
+        for pos in [center, neighbor] {
+            world.remove_chunk(pos).unwrap();
+            assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+        }
+
+        let has_boundary_face = |input: ChunkMeshInput| {
+            let mesh = Mesh::from(input.build().unwrap());
+            mesh.triangles()
+                .unwrap()
+                .any(|triangle| triangle.vertices.iter().all(|p| p.x == 0.0))
+        };
+        assert!(has_boundary_face(exposed));
+        assert!(!has_boundary_face(covered));
+        let current = ChunkMeshInput::from_world(&world, center).unwrap();
+        assert!(current.build().is_none());
+    }
 
     #[test]
     fn changes_affect_only_their_own_addresses_and_loaded_face_neighbors_in_each_world() {

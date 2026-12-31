@@ -16,7 +16,7 @@ const VOXEL_SIZE: f32 = 1.0 / VOXELS_PER_AXIS as f32;
 
 /// Строит общий меш в локальных координатах чанка. Если граней нет, возвращает `None`.
 /// Все блоки считаем непрозрачными. Грани со стороны незагруженных соседей пропускаем.
-pub(super) fn opaque_chunk(chunk: &Chunk, neighbors: &ChunkNeighbors<'_>) -> Option<MeshData> {
+pub(super) fn opaque_chunk(chunk: &Chunk, neighbors: &ChunkNeighbors) -> Option<MeshData> {
     let mut data = MeshData::default();
     for (pos, block) in chunk.iter_blocks() {
         let origin = Vec3::new(f32::from(pos.x()), f32::from(pos.y()), f32::from(pos.z()));
@@ -45,7 +45,7 @@ fn mesh_block_interior(data: &mut MeshData, origin: Vec3, mask: VoxelMask) {
 fn mesh_block_boundary(
     data: &mut MeshData,
     chunk: &Chunk,
-    neighbors: &ChunkNeighbors<'_>,
+    neighbors: &ChunkNeighbors,
     pos: LocalBlockPos,
     origin: Vec3,
     mask: VoxelMask,
@@ -74,7 +74,7 @@ fn mesh_block_boundary(
 /// а при отсутствии данных соседнего чанка возвращаем `None`.
 fn neighbor_face_mask(
     chunk: &Chunk,
-    neighbors: &ChunkNeighbors<'_>,
+    neighbors: &ChunkNeighbors,
     pos: LocalBlockPos,
     face: CubeFace,
 ) -> Option<FaceMask> {

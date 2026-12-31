@@ -3,6 +3,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::{Mesh, Vec3},
 };
+use std::sync::Arc;
 use vs_world::{
     BlockPos, BlockRegistry, BlockState, BlockType, CHUNK_EDGE, Chunk, ChunkPos, LocalBlockPos,
     LocalVoxelPos, VoxelMask, VoxelWorld,
@@ -22,7 +23,7 @@ fn empty_chunk_has_no_mesh() {
 }
 
 fn mesh_in_air(chunk: &Chunk) -> Mesh {
-    let air = Chunk::new();
+    let air = Arc::new(Chunk::new());
     Mesh::from(opaque_chunk(chunk, &ChunkNeighbors::splat(&air)).unwrap())
 }
 
@@ -225,6 +226,7 @@ fn solid_chunk_only_exposes_surfaces_next_to_known_air() {
         }
     }
 
+    let chunk = Arc::new(chunk);
     assert!(opaque_chunk(&chunk, &ChunkNeighbors::default()).is_none());
     assert!(opaque_chunk(&chunk, &ChunkNeighbors::splat(&chunk)).is_none());
 
