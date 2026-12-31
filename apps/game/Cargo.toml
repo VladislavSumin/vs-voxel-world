@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [features]
-profile-cpu = ["bevy/trace_chrome"]
+profile-cpu = ["bevy/trace_chrome", "vs-world-streaming/profile-cpu"]
 
 [dependencies]
 bevy = { workspace = true, features = [

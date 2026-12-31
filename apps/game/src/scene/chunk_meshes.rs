@@ -84,6 +84,9 @@ impl ChunkMeshQueue {
     }
 
     fn apply_ready(&mut self, worlds: &VoxelWorlds, writer: &mut ChunkMeshWriter) {
+        #[cfg(feature = "profile-cpu")]
+        let _span = bevy::log::info_span!("apply_ready_meshes").entered();
+
         self.in_flight.retain(|&address, mesh_task| {
             let Some(data) = check_ready(&mut mesh_task.task) else {
                 return true;
@@ -101,6 +104,9 @@ impl ChunkMeshQueue {
             };
             // Проверяем даже пустой результат, иначе устаревшая задача удалит видимый меш.
             if current == mesh_task.revisions {
+                #[cfg(feature = "profile-cpu")]
+                let _span = bevy::log::info_span!("apply_mesh").entered();
+
                 writer.apply(address, data);
             } else {
                 self.pending.insert(address);
@@ -117,6 +123,9 @@ impl ChunkMeshQueue {
     }
 
     fn spawn_pending(&mut self, worlds: &VoxelWorlds) {
+        #[cfg(feature = "profile-cpu")]
+        let _span = bevy::log::info_span!("spawn_mesh_tasks").entered();
+
         let pool = AsyncComputeTaskPool::get();
         while self.in_flight.len() < MAX_IN_FLIGHT {
             let Some(address) = self.next_request() else {
@@ -137,6 +146,9 @@ pub(super) fn enqueue_chunk_meshes(
     worlds: Res<LoadedWorlds>,
     mut queue: ResMut<ChunkMeshQueue>,
 ) {
+    #[cfg(feature = "profile-cpu")]
+    let _span = bevy::log::info_span!("enqueue_mesh_requests").entered();
+
     for change in changes.read() {
         queue.enqueue_changes(change, &worlds);
     }
@@ -151,9 +163,14 @@ pub(super) fn process_chunk_meshes(
     worlds: Res<LoadedWorlds>,
     mut writer: ChunkMeshWriter,
 ) {
-    // Выгрузка не ждёт свободного места в пуле.
-    for address in queue.removals.drain() {
-        writer.apply(address, None);
+    {
+        #[cfg(feature = "profile-cpu")]
+        let _span = bevy::log::info_span!("remove_unloaded_meshes").entered();
+
+        // Выгрузка не ждёт свободного места в пуле.
+        for address in queue.removals.drain() {
+            writer.apply(address, None);
+        }
     }
     // До получения результата даже завершённая задача занимает место в лимите.
     queue.apply_ready(&worlds, &mut writer);
@@ -206,6 +223,9 @@ impl ChunkMeshInput {
     }
 
     fn build(self) -> Option<MeshData> {
+        #[cfg(feature = "profile-cpu")]
+        let _span = bevy::log::info_span!("build_chunk_mesh").entered();
+
         meshing::opaque_chunk(&self.chunk, &self.neighbors)
     }
 }

@@ -96,26 +96,42 @@ impl ChunkLoadQueue {
     }
 
     fn rebuild(&mut self, target: ChunkLoadAnchor, world: &VoxelWorld) {
+        #[cfg(feature = "profile-cpu")]
+        let _span = bevy::log::info_span!("rebuild_load_queue").entered();
+
         // Оба слоя выходят из области вместе, поэтому достаточно проверить нижний.
         // Удаление Task отменяет запрос, даже если результат уже готов к выдаче.
         self.in_flight
             .retain(|&(id, [lower, _]), _| target.contains(id, lower));
 
-        // В пересечении областей могут оставаться ещё не загруженные колонны.
-        self.pending.clear();
-        self.pending.extend(target.columns().filter(|column| {
-            !self.in_flight.contains_key(&(target.world(), *column))
-                && column.iter().any(|&pos| world.get_chunk(pos).is_none())
-        }));
-        // Ближайшие колонны извлекаем с конца через pop().
-        self.pending.sort_unstable_by_key(|&[pos, _]| {
-            Reverse((target.distance_squared(pos), pos.z(), pos.x()))
-        });
+        {
+            #[cfg(feature = "profile-cpu")]
+            let _span = bevy::log::info_span!("collect_columns").entered();
+
+            // В пересечении областей могут оставаться ещё не загруженные колонны.
+            self.pending.clear();
+            self.pending.extend(target.columns().filter(|column| {
+                !self.in_flight.contains_key(&(target.world(), *column))
+                    && column.iter().any(|&pos| world.get_chunk(pos).is_none())
+            }));
+        }
+        {
+            #[cfg(feature = "profile-cpu")]
+            let _span = bevy::log::info_span!("sort_columns").entered();
+
+            // Ближайшие колонны извлекаем с конца через pop().
+            self.pending.sort_unstable_by_key(|&[pos, _]| {
+                Reverse((target.distance_squared(pos), pos.z(), pos.x()))
+            });
+        }
         self.target = Some(target);
     }
 
     /// За один проход забираем готовые результаты, остальные задачи оставляем до следующего вызова.
     fn apply_ready(&mut self, target: ChunkLoadAnchor, world: &mut VoxelWorld) -> Vec<ChunkPos> {
+        #[cfg(feature = "profile-cpu")]
+        let _span = bevy::log::info_span!("apply_ready_columns").entered();
+
         let mut loaded = Vec::new();
         self.in_flight.retain(|&(id, column), task| {
             let Some(chunks) = check_ready(task) else {
@@ -148,6 +164,9 @@ impl ChunkLoadQueue {
     }
 
     fn spawn_pending(&mut self, id: WorldId, world: &VoxelWorld) {
+        #[cfg(feature = "profile-cpu")]
+        let _span = bevy::log::info_span!("spawn_column_tasks").entered();
+
         let pool = AsyncComputeTaskPool::get();
         while self.in_flight.len() < MAX_IN_FLIGHT {
             let Some((column, missing)) = self.next_request(world) else {
@@ -162,6 +181,9 @@ impl ChunkLoadQueue {
 }
 
 fn generate_column(generator: TerrainGenerator, missing: [Option<ChunkPos>; 2]) -> GeneratedColumn {
+    #[cfg(feature = "profile-cpu")]
+    let _span = bevy::log::info_span!("generate_column").entered();
+
     missing.map(|layer| layer.map(|pos| generator.generate(pos)))
 }
 
@@ -170,6 +192,9 @@ fn unload_outside(
     previous: ChunkLoadAnchor,
     target: ChunkLoadAnchor,
 ) -> Vec<ChunkPos> {
+    #[cfg(feature = "profile-cpu")]
+    let _span = bevy::log::info_span!("unload_outside").entered();
+
     let mut unloaded = Vec::new();
     for pos in previous.positions_outside(target) {
         // Чанк мог остаться в очереди до смены якоря и так и не попасть в мир.
