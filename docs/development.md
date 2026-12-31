@@ -65,6 +65,8 @@
 
 Флаг `profile-cpu` у [клиента](../apps/game/Cargo.toml) включает [`bevy/trace_chrome`](https://github.com/bevyengine/bevy/blob/v0.20.1/docs/profiling.md#chrome-tracing-format). Bevy отмечает начало и конец выполнения расписаний и систем, а `LogPlugin` из `DefaultPlugins` записывает события в формате Chrome Trace JSON. В обычных сборках `dev` и `release` запись отключена.
 
+[Переход на бинарный формат Perfetto](cpu-traces.md) отложен. Для разбора кадра важно видеть имена систем прямо на временной шкале. В проверенных бинарных адаптерах имя системы доступно только в аргументах интервала.
+
 ### Запись полёта
 
 1. На macOS или Windows запустите из корня проекта `cargo run --release --features profile-cpu`. Запись начнётся автоматически.
