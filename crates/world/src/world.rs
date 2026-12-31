@@ -25,14 +25,13 @@ pub struct ChunkRevision(NonZeroU64);
 
 impl ChunkRevision {
     fn next() -> Self {
-        static LAST: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicU64 = AtomicU64::new(1);
 
         // Relaxed достаточно для уникальности номера. Доступ к данным защищает заимствование мира.
-        let previous = LAST
+        let revision = NEXT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .expect("Chunk revision counter exhausted");
-        // try_update возвращает прежнее значение, а checked_add уже исключил переполнение.
-        Self(NonZeroU64::new(previous + 1).unwrap())
+        Self(NonZeroU64::new(revision).unwrap())
     }
 }
 
