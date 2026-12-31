@@ -3,6 +3,9 @@ name = "vs-voxel-world"
 version.workspace = true
 edition.workspace = true
 
+[features]
+profile-cpu = ["bevy/trace_chrome"]
+
 [dependencies]
 bevy = { workspace = true, features = [
     "std",
