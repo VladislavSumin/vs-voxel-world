@@ -97,7 +97,7 @@ Cargo объединяет возможности общей зависимос�
 |---|---|---|
 | [`sync_world_chunks`](streaming.md#очередь-загрузки) | `rebuild_load_queue` | Отмена лишних задач, сбор и сортировка ожидающих колонн |
 | `rebuild_load_queue` | `collect_columns`, `sort_columns` | Обход новой области с заполнением очереди и её последующая сортировка |
-| `sync_world_chunks` | `unload_outside` | Обход прежней области и выгрузка чанков за пределами новой |
+| `sync_world_chunks` | `unload_outside` | [Вычисление разности областей по строкам](streaming.md#выгрузка-за-границами-области) и удаление вышедших чанков из мира |
 | `sync_world_chunks` | `apply_ready_columns`, `spawn_column_tasks` | Приём готовых чанков в мир и запуск следующих задач генерации |
 | [`enqueue_chunk_meshes`](client.md#генерация-и-построение-мешей) | `enqueue_mesh_requests` | Обработка сообщений `ChunkChanges` и обновление очереди мешей |
 | `process_chunk_meshes` | `remove_unloaded_meshes` | Обработка всех запросов на удаление мешей выгруженных чанков |

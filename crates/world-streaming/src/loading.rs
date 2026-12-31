@@ -189,12 +189,13 @@ fn unload_outside(
     profiling::scope!("unload_outside");
 
     let mut unloaded = Vec::new();
-    for pos in previous.positions_outside(target) {
+    // for_each обходит отрезки строки по очереди без выбора отрезка для каждой позиции.
+    previous.positions_outside(target).for_each(|pos| {
         // Чанк мог остаться в очереди до смены якоря и так и не попасть в мир.
         if world.remove_chunk(pos).is_some() {
             unloaded.push(pos);
         }
-    }
+    });
     unloaded
 }
 
