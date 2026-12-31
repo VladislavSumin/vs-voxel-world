@@ -1,13 +1,10 @@
 use bevy::prelude::Component;
 use std::ops::Range;
-use vs_world::{BlockPos, ChunkPos, VoxelWorld, WorldId, iter_set_bits};
+use vs_world::{BlockPos, ChunkPos, WorldId};
 
 // При высотах 120–136 м верхний блок грунта и первая ячейка воздуха
 // над ним всегда попадают в эти два слоя чанков.
 const SURFACE_LAYERS: [i32; 2] = [7, 8];
-
-/// Число колонн в одной маске загруженных чанков или запущенных задач.
-pub(super) const X_MASK_WIDTH: i32 = u64::BITS as i32;
 
 /// Позиции чанков поверхности одной колонны снизу вверх.
 pub(super) type ChunkColumn = [ChunkPos; 2];
@@ -51,10 +48,14 @@ impl ChunkLoadAnchor {
         self.world
     }
 
+    pub(super) fn center_x(self) -> i32 {
+        self.center_x
+    }
+
     /// Квадрат расстояния от центра до колонны в плоскости XZ.
-    pub(super) fn distance_squared(self, pos: ChunkPos) -> u64 {
-        let dx = u64::from(self.center_x.abs_diff(pos.x()));
-        let dz = u64::from(self.center_z.abs_diff(pos.z()));
+    pub(super) fn distance_squared(self, x: i32, z: i32) -> u64 {
+        let dx = u64::from(self.center_x.abs_diff(x));
+        let dz = u64::from(self.center_z.abs_diff(z));
         dx * dx + dz * dz
     }
 
@@ -74,7 +75,7 @@ impl ChunkLoadAnchor {
             } else {
                 (xs.clone(), 0..0)
             };
-            left.chain(right).filter_map(move |x| surface_column(x, z))
+            left.chain(right).map(move |x| surface_column(x, z))
         })
         .flatten()
     }
@@ -88,7 +89,7 @@ impl ChunkLoadAnchor {
     }
 
     /// Диапазоны X и Z в пределах сетки чанков. Правая граница не входит в диапазон.
-    fn column_ranges(self) -> [Range<i32>; 2] {
+    pub(super) fn column_ranges(self) -> [Range<i32>; 2] {
         const MIN: i32 = BlockPos::new(i32::MIN, 0, 0).split().0.x();
         const MAX: i32 = BlockPos::new(i32::MAX, 0, 0).split().0.x();
         let radius = i32::from(self.radius);
@@ -99,51 +100,20 @@ impl ChunkLoadAnchor {
     /// Выдаёт оба слоя каждой колонны вместе.
     pub(super) fn columns(self) -> impl Iterator<Item = ChunkColumn> {
         let [xs, zs] = self.column_ranges();
-        zs.flat_map(move |z| xs.clone().filter_map(move |x| surface_column(x, z)))
-    }
-
-    /// Выдаёт ещё не запрошенные колонны, в которых отсутствует хотя бы один слой.
-    /// `requested_x_mask` получает нижний чанк в начале группы и возвращает маску
-    /// запущенных задач с тем же выравниванием, что у [`VoxelWorld::loaded_x_mask`].
-    pub(super) fn missing_columns(
-        self,
-        world: &VoxelWorld,
-        requested_x_mask: impl Fn(ChunkPos) -> u64,
-    ) -> impl Iterator<Item = ChunkColumn> {
-        let [xs, zs] = self.column_ranges();
-        let first_x = xs.start.div_euclid(X_MASK_WIDTH) * X_MASK_WIDTH;
-        let groups = (first_x..xs.end).step_by(X_MASK_WIDTH as usize);
-
-        zs.flat_map(move |z| groups.clone().filter_map(move |x| surface_column(x, z)))
-            .flat_map(move |[lower, upper]| {
-                let x = lower.x();
-                let loaded = world.loaded_x_mask(lower) & world.loaded_x_mask(upper);
-
-                // В первой и последней группе отсекаем биты за границами якоря.
-                // Каждая группа пересекает область, поэтому оба сдвига меньше 64.
-                let skip_left = (xs.start - x).max(0);
-                let skip_right = (x + X_MASK_WIDTH - xs.end).max(0);
-                let bounds = (u64::MAX << skip_left) & (u64::MAX >> skip_right);
-                let mut missing = bounds & !loaded;
-                if missing != 0 {
-                    missing &= !requested_x_mask(lower);
-                }
-                iter_set_bits(missing)
-                    .filter_map(move |bit| surface_column(x + i32::from(bit), lower.z()))
-            })
+        zs.flat_map(move |z| xs.clone().map(move |x| surface_column(x, z)))
     }
 }
 
-fn surface_column(x: i32, z: i32) -> Option<ChunkColumn> {
-    let [lower, upper] = SURFACE_LAYERS.map(|y| ChunkPos::new(x, y, z));
-    Some([lower?, upper?])
+/// Координаты должны быть в пределах сетки чанков.
+pub(super) fn surface_column(x: i32, z: i32) -> ChunkColumn {
+    SURFACE_LAYERS.map(|y| ChunkPos::new(x, y, z).expect("Column outside the chunk grid"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::ChunkLoadAnchor;
     use bevy::platform::collections::HashSet;
-    use vs_world::{BlockPos, Chunk, ChunkPos, VoxelWorld, WorldId};
+    use vs_world::{BlockPos, ChunkPos, WorldId};
 
     const WORLD: WorldId = WorldId::new(1).unwrap();
 
@@ -171,31 +141,6 @@ mod tests {
                 ChunkPos::new(-4, 8, 2).unwrap()
             ]
         );
-    }
-
-    #[test]
-    fn missing_columns_match_individual_lookups_across_aligned_groups() {
-        let mut world = VoxelWorld::new();
-        // При X = −1 загружен только верхний слой, при X = 0 — только нижний.
-        for x in [-65, -64, -1, 0, 63, 64] {
-            for y in [7, 8] {
-                if (x, y) != (-1, 7) && (x, y) != (0, 8) {
-                    let pos = ChunkPos::new(x, y, -1).unwrap();
-                    assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
-                }
-            }
-        }
-
-        let (min, _) = BlockPos::new(i32::MIN, 0, 0).split();
-        let (max, _) = BlockPos::new(i32::MAX, 0, 0).split();
-        for (x, radius) in [(-1, 0), (63, 0), (-1, 65), (min.x(), 2), (max.x(), 2)] {
-            let center = ChunkPos::new(x, 7, -1).unwrap();
-            let area = ChunkLoadAnchor::around(WORLD, center, radius);
-            let expected = area
-                .columns()
-                .filter(|column| column.iter().any(|&pos| world.get_chunk(pos).is_none()));
-            assert!(area.missing_columns(&world, |_| 0).eq(expected), "{area:?}");
-        }
     }
 
     #[test]

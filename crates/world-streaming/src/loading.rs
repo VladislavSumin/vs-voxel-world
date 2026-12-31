@@ -1,10 +1,12 @@
-use crate::load_anchor::{ChunkColumn, ChunkLoadAnchor, X_MASK_WIDTH};
+mod pending_columns;
+
+use crate::load_anchor::{ChunkColumn, ChunkLoadAnchor};
 use bevy::{
     platform::collections::HashMap,
     prelude::{Message, Resource},
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use std::cmp::Reverse;
+use pending_columns::PendingColumns;
 use vs_world::{Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId};
 use vs_worldgen::TerrainGenerator;
 
@@ -20,7 +22,7 @@ type GeneratedColumn = [Option<Chunk>; 2];
 pub struct ChunkLoadQueue {
     generator: TerrainGenerator,
     target: Option<ChunkLoadAnchor>,
-    pending: Vec<ChunkColumn>,
+    pending: PendingColumns,
     in_flight: HashMap<(WorldId, ChunkColumn), Task<GeneratedColumn>>,
 }
 
@@ -44,7 +46,7 @@ impl ChunkLoadQueue {
         Self {
             generator,
             target: None,
-            pending: Vec::new(),
+            pending: PendingColumns::default(),
             in_flight: HashMap::default(),
         }
     }
@@ -103,34 +105,11 @@ impl ChunkLoadQueue {
         self.in_flight
             .retain(|&(id, [lower, _]), _| target.contains(id, lower));
 
-        {
-            profiling::scope!("collect_columns");
-
-            // До приёма результата задача занимает всю колонну, даже если нужен один слой.
-            let group_key = |id, pos: ChunkPos| (id, pos.x().div_euclid(X_MASK_WIDTH), pos.z());
-            let mut requested = HashMap::with_capacity(self.in_flight.len());
-            for &(id, [lower, _]) in self.in_flight.keys() {
-                let bit = 1_u64 << lower.x().rem_euclid(X_MASK_WIDTH);
-                *requested.entry(group_key(id, lower)).or_default() |= bit;
-            }
-
-            // В пересечении областей могут оставаться ещё не загруженные колонны.
-            self.pending.clear();
-            target
-                .missing_columns(world, |pos| {
-                    let key = group_key(target.world(), pos);
-                    requested.get(&key).copied().unwrap_or(0)
-                })
-                .for_each(|column| self.pending.push(column));
-        }
-        {
-            profiling::scope!("sort_columns");
-
-            // Ближайшие колонны извлекаем с конца через pop().
-            self.pending.sort_unstable_by_key(|&[pos, _]| {
-                Reverse((target.distance_squared(pos), pos.z(), pos.x()))
-            });
-        }
+        self.pending.rebuild(
+            target,
+            world,
+            self.in_flight.keys().map(|&(_, column)| column),
+        );
         self.target = Some(target);
     }
 
@@ -160,7 +139,8 @@ impl ChunkLoadQueue {
 
     /// Возвращаем полную колонну для ключа задачи и только недостающие слои для генератора.
     fn next_request(&mut self, world: &VoxelWorld) -> Option<(ChunkColumn, [Option<ChunkPos>; 2])> {
-        while let Some(column) = self.pending.pop() {
+        let target = self.target?;
+        while let Some(column) = self.pending.pop(target, world) {
             let missing = column.map(|pos| world.get_chunk(pos).is_none().then_some(pos));
             if missing.iter().any(Option::is_some) {
                 return Some((column, missing));
@@ -215,7 +195,9 @@ mod tests {
     use crate::{ChunkLoadAnchor, ChunkLoadQueue};
     use bevy::{app::TaskPoolOptions, platform::collections::HashSet};
     use std::time::{Duration, Instant};
-    use vs_world::{BlockRegistry, BlockType, Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId};
+    use vs_world::{
+        BlockPos, BlockRegistry, BlockType, Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId,
+    };
     use vs_worldgen::{HeightField, TerrainGenerator};
 
     const WORLD: WorldId = WorldId::new(1).unwrap();
@@ -264,6 +246,54 @@ mod tests {
         assert!(queue.is_empty());
     }
 
+    /// Эталон перебирает все колонны по одной, без масок и слияния строк.
+    fn check_pending_order(
+        queue: &mut ChunkLoadQueue,
+        target: ChunkLoadAnchor,
+        world: &VoxelWorld,
+    ) {
+        let mut expected: Vec<_> = target
+            .columns()
+            .filter(|column| !queue.in_flight.contains_key(&(target.world(), *column)))
+            .filter(|column| column.iter().any(|&pos| world.get_chunk(pos).is_none()))
+            .collect();
+        expected.sort_unstable_by_key(|&[pos, _]| {
+            (target.distance_squared(pos.x(), pos.z()), pos.z(), pos.x())
+        });
+        for column in expected {
+            assert_eq!(queue.pending.pop(target, world), Some(column), "{target:?}");
+        }
+        assert!(queue.pending.is_empty(), "{target:?}");
+    }
+
+    #[test]
+    fn row_merge_matches_sort_across_full_groups_and_world_edges() {
+        let mut world = VoxelWorld::new();
+        // Между двумя неполными колоннами лежат две целиком загруженные группы X.
+        for x in -65..=64 {
+            for y in [7, 8] {
+                if (x, y) != (-65, 7) && (x, y) != (64, 8) {
+                    let pos = ChunkPos::new(x, y, -1).unwrap();
+                    assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+                }
+            }
+        }
+        let min = BlockPos::new(i32::MIN, 0, i32::MIN).split().0;
+        let max = BlockPos::new(i32::MAX, 0, i32::MAX).split().0;
+        let mut queue = ChunkLoadQueue::new(generator());
+        for (center, radius) in [
+            (ChunkPos::new(-65, 7, -1).unwrap(), 0),
+            (ChunkPos::new(0, 7, -1).unwrap(), 0),
+            (ChunkPos::new(-1, 7, -1).unwrap(), 65),
+            (min, 2),
+            (max, 2),
+        ] {
+            let target = ChunkLoadAnchor::around(WORLD, center, radius);
+            queue.rebuild(target, &world);
+            check_pending_order(&mut queue, target, &world);
+        }
+    }
+
     #[test]
     fn rebuilding_preserves_only_tasks_in_the_overlap_without_queuing_them_twice() {
         TaskPoolOptions::default().create_default_pools();
@@ -282,9 +312,10 @@ mod tests {
         let mut retained: HashSet<_> = queue.in_flight.keys().copied().collect();
 
         // До опроса результатов отменяем задачи при Z < 0, затем возвращаем их
-        // в очередь. В расширенной области одинаковые номера битов есть в разных группах X.
+        // в очередь. В расширенной области сохранённые задачи встретятся только после
+        // нескольких выдач из тех же строк. Те же номера битов есть и в других группах X.
         let shifted = start.with_center(ChunkPos::new(0, 0, 2).unwrap());
-        let expanded = ChunkLoadAnchor::around(WORLD, center, 64);
+        let expanded = ChunkLoadAnchor::around(WORLD, ChunkPos::new(-8, 0, 0).unwrap(), 64);
         retained.retain(|(_, [lower, _])| lower.z() >= 0);
         for target in [shifted, expanded] {
             queue.rebuild(target, &world);
@@ -293,25 +324,17 @@ mod tests {
                 retained
             );
 
-            let mut expected: Vec<_> = target
-                .columns()
-                .filter(|column| !retained.contains(&(WORLD, *column)))
-                .filter(|column| column.iter().any(|&pos| world.get_chunk(pos).is_none()))
-                .collect();
-            expected
-                .sort_unstable_by_key(|&[pos, _]| (target.distance_squared(pos), pos.z(), pos.x()));
-            assert!(
-                queue.pending.iter().rev().copied().eq(expected),
-                "{target:?}"
-            );
+            check_pending_order(&mut queue, target, &world);
         }
+        queue.rebuild(expanded, &world);
         queue.spawn_pending(WORLD, &world);
         assert_eq!(queue.in_flight.len(), MAX_IN_FLIGHT);
 
         let other = ChunkLoadAnchor::around(WorldId::new(2).unwrap(), center, 2);
-        queue.rebuild(other, &VoxelWorld::new());
+        let other_world = VoxelWorld::new();
+        queue.rebuild(other, &other_world);
         assert!(queue.in_flight.is_empty());
-        assert_eq!(queue.pending.len(), other.columns().count());
+        check_pending_order(&mut queue, other, &other_world);
     }
 
     /// Останавливаемся после отправки задач, до первого опроса их результатов.
