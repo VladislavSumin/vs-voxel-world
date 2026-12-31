@@ -1,6 +1,7 @@
 use super::{
     BlockTypes, DEMO_HEIGHT_FIELD, DEMO_WORLD_ID, LOAD_RADIUS, STONE, VoxelScenePlugin, chunk_at,
-    chunk_meshes::ChunkMeshEntities, initial_camera_transform,
+    chunk_meshes::{ChunkMeshEntities, enqueue_chunk_meshes},
+    initial_camera_transform,
 };
 use crate::{
     camera::{CameraControlPlugin, ControlledCamera},
@@ -9,6 +10,7 @@ use crate::{
 use bevy::{
     asset::{AssetApp, AssetEvent, AssetEventSystems, AssetId, AssetPlugin},
     camera::{primitives::Aabb, visibility::calculate_bounds},
+    ecs::system::RunSystemOnce,
     input::InputPlugin,
     platform::collections::HashSet,
     prelude::{
@@ -186,6 +188,28 @@ fn empty_neighbors_reveal_resize_and_hide_a_solid_chunk_mesh() {
     // Освобождение последнего Handle<Mesh> Bevy обрабатывает в следующем PreUpdate.
     app.update();
     assert!(!app.world().resource::<Assets<Mesh>>().contains(mesh));
+}
+
+#[test]
+fn queued_mesh_uses_current_blocks_without_new_streaming_messages() {
+    let mut app = scene_app();
+    app.update();
+    let block = BlockPos::new(1, 1, 1);
+    let (pos, _) = block.split();
+    change_demo_chunks(&mut app, vec![(pos, Chunk::new())], vec![]);
+
+    // В очереди остаётся запрос на пустой чанк, а сообщение загрузчика уже недоступно.
+    let world = app.world_mut();
+    world.run_system_once(enqueue_chunk_meshes).unwrap();
+    world.resource_mut::<Messages<ChunkChanges>>().clear();
+
+    let stone = BlockState::full(world.resource::<BlockTypes>().id(STONE.key).unwrap());
+    world.resource_mut::<LoadedWorlds>()[DEMO_WORLD_ID]
+        .set_block(block, Some(stone))
+        .unwrap();
+    app.update();
+    let entities = app.world().resource::<ChunkMeshEntities>();
+    assert!(entities.contains_key(&(DEMO_WORLD_ID, pos)));
 }
 
 #[test]

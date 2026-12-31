@@ -35,13 +35,67 @@ pub(super) fn setup_chunk_materials(
     commands.insert_resource(ChunkMaterials(chunk_materials));
 }
 
-pub(super) fn sync_chunk_meshes(
+/// Ожидающие обновления мешей. Для каждого адреса храним один запрос без снимков чанков.
+#[derive(Resource, Default)]
+pub(super) struct ChunkMeshQueue {
+    pending: HashSet<(WorldId, ChunkPos)>,
+}
+
+impl ChunkMeshQueue {
+    /// Добавляем изменившиеся чанки и загруженных соседей по граням.
+    /// Адреса выгруженных чанков нужны для удаления их мешей.
+    fn enqueue_changes(&mut self, changes: &ChunkChanges, worlds: &VoxelWorlds) {
+        let groups = [
+            (changes.loaded_world, &changes.loaded),
+            (changes.unloaded_world, &changes.unloaded),
+        ];
+        for (world_id, positions) in groups {
+            let world = &worlds[world_id];
+            for &pos in positions {
+                self.pending.insert((world_id, pos));
+                for face in CubeFace::ALL {
+                    if let Some(neighbor) = pos.neighbor(face)
+                        && world.get_chunk(neighbor).is_some()
+                    {
+                        self.pending.insert((world_id, neighbor));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Извлекает адреса в произвольном порядке. При досрочном завершении
+    /// обхода `extract_if` оставляет неизвлечённые адреса в очереди.
+    fn take_pending(&mut self) -> impl Iterator<Item = (WorldId, ChunkPos)> {
+        self.pending.extract_if(|_| true)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
+pub(super) fn enqueue_chunk_meshes(
     mut changes: PopulatedMessageReader<ChunkChanges>,
+    worlds: Res<LoadedWorlds>,
+    mut queue: ResMut<ChunkMeshQueue>,
+) {
+    for change in changes.read() {
+        queue.enqueue_changes(change, &worlds);
+    }
+}
+
+pub(super) fn chunk_meshing_needed(queue: Res<ChunkMeshQueue>) -> bool {
+    !queue.is_empty()
+}
+
+pub(super) fn process_chunk_meshes(
+    mut queue: ResMut<ChunkMeshQueue>,
     worlds: Res<LoadedWorlds>,
     mut writer: ChunkMeshWriter,
 ) {
-    for (world_id, pos) in affected_chunks(changes.read(), &worlds) {
-        // За кадр чанк могли выгрузить и загрузить снова. Решение принимаем по состоянию мира.
+    for (world_id, pos) in queue.take_pending() {
+        // Пока запрос ждал, чанк могли выгрузить и загрузить снова.
         let input = ChunkMeshInput::from_world(&worlds[world_id], pos);
         let data = input.and_then(ChunkMeshInput::build);
         writer.apply((world_id, pos), data);
@@ -118,35 +172,6 @@ impl ChunkMeshWriter<'_, '_> {
     }
 }
 
-/// Объединяем адреса из всех сообщений и добавляем загруженных соседей по граням.
-/// Адреса выгруженных чанков тоже нужны для удаления их мешей.
-fn affected_chunks<'a>(
-    changes: impl IntoIterator<Item = &'a ChunkChanges>,
-    worlds: &VoxelWorlds,
-) -> HashSet<(WorldId, ChunkPos)> {
-    let mut affected = HashSet::default();
-    let groups = changes.into_iter().flat_map(|change| {
-        [
-            (change.loaded_world, &change.loaded),
-            (change.unloaded_world, &change.unloaded),
-        ]
-    });
-    for (world_id, positions) in groups {
-        let world = &worlds[world_id];
-        for &pos in positions {
-            affected.insert((world_id, pos));
-            for face in CubeFace::ALL {
-                if let Some(neighbor) = pos.neighbor(face)
-                    && world.get_chunk(neighbor).is_some()
-                {
-                    affected.insert((world_id, neighbor));
-                }
-            }
-        }
-    }
-    affected
-}
-
 fn chunk_transform(pos: ChunkPos) -> Transform {
     let position = IVec3::new(pos.x(), pos.y(), pos.z());
     Transform::from_translation(position.as_vec3() * f32::from(CHUNK_EDGE))
@@ -154,8 +179,9 @@ fn chunk_transform(pos: ChunkPos) -> Transform {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkChanges, ChunkMeshInput, affected_chunks};
+    use super::{ChunkChanges, ChunkMeshInput, ChunkMeshQueue};
     use crate::scene::STONE;
+    use bevy::platform::collections::HashSet;
     use bevy::prelude::Mesh;
     use vs_world::{
         BlockPos, BlockRegistry, BlockState, Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId,
@@ -230,9 +256,39 @@ mod tests {
             (moon, right),
             (moon, above),
         ];
+        let mut queue = ChunkMeshQueue::default();
+        queue.enqueue_changes(&changes, &worlds);
         assert_eq!(
-            affected_chunks([&changes], &worlds),
+            queue.take_pending().collect::<HashSet<_>>(),
             expected.into_iter().collect()
         );
+    }
+
+    #[test]
+    fn partial_processing_keeps_pending_requests_and_allows_requeueing() {
+        let id = WorldId::new(1).unwrap();
+        let mut worlds = VoxelWorlds::new();
+        assert!(worlds.try_insert(id, VoxelWorld::new()).is_ok());
+        let [a, b, c] = [0, 1, 2].map(|x| ChunkPos::new(x, 0, 0).unwrap());
+        let unload = |unloaded| ChunkChanges {
+            loaded_world: id,
+            loaded: vec![],
+            unloaded_world: id,
+            unloaded,
+        };
+
+        let mut queue = ChunkMeshQueue::default();
+        queue.enqueue_changes(&unload(vec![a, b]), &worlds);
+        let (_, processed) = queue.take_pending().next().unwrap();
+
+        // Повторяем только обработанный адрес. Второй должен сохраниться сам.
+        queue.enqueue_changes(&unload(vec![processed, c]), &worlds);
+        queue.enqueue_changes(&unload(vec![c]), &worlds);
+        let pending: Vec<_> = queue.take_pending().collect();
+        assert_eq!(pending.len(), 3);
+        for pos in [a, b, c] {
+            assert!(pending.contains(&(id, pos)));
+        }
+        assert!(queue.is_empty());
     }
 }

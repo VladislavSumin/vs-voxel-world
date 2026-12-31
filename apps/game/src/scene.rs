@@ -7,7 +7,10 @@ use bevy::prelude::{
     App, Changed, Commands, Deref, DetectChangesMut, DirectionalLight, Entity, GlobalAmbientLight,
     IntoScheduleConfigs, Plugin, ResMut, Resource, Single, Startup, Transform, Update, Vec3, With,
 };
-use chunk_meshes::{ChunkMeshEntities, setup_chunk_materials, sync_chunk_meshes};
+use chunk_meshes::{
+    ChunkMeshEntities, ChunkMeshQueue, chunk_meshing_needed, enqueue_chunk_meshes,
+    process_chunk_meshes, setup_chunk_materials,
+};
 use vs_world::{BlockPos, BlockRegistry, BlockType, CHUNK_EDGE, ChunkPos, VoxelWorld, WorldId};
 use vs_world_streaming::{
     ChunkLoadAnchor, ChunkStreamingPlugin, ChunkStreamingSystems, LoadedWorlds,
@@ -33,6 +36,7 @@ impl Plugin for VoxelScenePlugin {
         };
         app.add_plugins(ChunkStreamingPlugin { generator })
             .init_resource::<ChunkMeshEntities>()
+            .init_resource::<ChunkMeshQueue>()
             .insert_resource(BlockTypes(registry))
             .add_systems(
                 Startup,
@@ -44,7 +48,15 @@ impl Plugin for VoxelScenePlugin {
                     .after(CameraControlSystems)
                     .before(ChunkStreamingSystems),
             )
-            .add_systems(Update, sync_chunk_meshes.after(ChunkStreamingSystems));
+            .add_systems(
+                Update,
+                (
+                    enqueue_chunk_meshes,
+                    process_chunk_meshes.run_if(chunk_meshing_needed),
+                )
+                    .chain()
+                    .after(ChunkStreamingSystems),
+            );
     }
 }
 
