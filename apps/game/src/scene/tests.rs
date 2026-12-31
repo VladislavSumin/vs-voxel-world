@@ -148,7 +148,11 @@ fn single_block_chunk(block: BlockState, x: u8) -> Chunk {
 }
 
 // Подменяем только загрузчик. До следующего app.update() можно отправить несколько сообщений.
-fn change_demo_chunks(app: &mut App, loaded: Vec<(ChunkPos, Chunk)>, unloaded: Vec<ChunkPos>) {
+pub(super) fn change_demo_chunks(
+    app: &mut App,
+    loaded: Vec<(ChunkPos, Chunk)>,
+    unloaded: Vec<ChunkPos>,
+) {
     let mut worlds = app.world_mut().resource_mut::<LoadedWorlds>();
     let world = &mut worlds[DEMO_WORLD_ID];
     for &pos in &unloaded {
@@ -319,6 +323,68 @@ fn stale_results_neither_restore_an_unloaded_mesh_nor_delete_a_reloaded_one() {
         assert_eq!(chunk_mesh(app, DEMO_WORLD_ID, reloaded), (entity, mesh));
     });
     assert_eq!(app.world().get::<Aabb>(entity).unwrap().min().x, 4.0);
+}
+
+#[test]
+fn editing_a_chunk_before_its_empty_result_arrives_preserves_the_visible_mesh() {
+    let mut app = scene_app();
+    app.add_systems(PostUpdate, calculate_bounds.after(AssetEventSystems));
+    app.update();
+    let stone = BlockState::full(app.world().resource::<BlockTypes>().id(STONE.key).unwrap());
+    let block = BlockPos::new(4, 1, 1);
+    let (pos, _) = block.split();
+    change_demo_chunks(&mut app, vec![(pos, single_block_chunk(stone, 1))], vec![]);
+    app.update();
+    finish_loading(&mut app);
+    let (entity, mesh) = chunk_mesh(&app, DEMO_WORLD_ID, pos);
+
+    // Снимок пустого чанка уже у задачи. До первого опроса меняем мир без ChunkChanges.
+    change_demo_chunks(&mut app, vec![(pos, Chunk::new())], vec![pos]);
+    app.update();
+    app.world_mut().resource_mut::<LoadedWorlds>()[DEMO_WORLD_ID]
+        .set_block(block, Some(stone))
+        .unwrap();
+
+    finish_loading_with(&mut app, |app| {
+        assert_eq!(chunk_mesh(app, DEMO_WORLD_ID, pos), (entity, mesh));
+    });
+    assert_eq!(app.world().get::<Aabb>(entity).unwrap().min().x, 4.0);
+}
+
+#[test]
+fn editing_a_neighbor_during_meshing_never_exposes_the_shared_face() {
+    let mut app = scene_app();
+    app.update();
+    let stone = BlockState::full(app.world().resource::<BlockTypes>().id(STONE.key).unwrap());
+    let center = ChunkPos::new(0, 0, 0).unwrap();
+    let adjacent = BlockPos::new(-1, 1, 1);
+    let (left, _) = adjacent.split();
+    change_demo_chunks(
+        &mut app,
+        vec![(center, single_block_chunk(stone, 0)), (left, Chunk::new())],
+        vec![],
+    );
+    app.update();
+
+    // Сосед закрыл грань на X = 0. Версия центрального чанка осталась прежней.
+    app.world_mut().resource_mut::<LoadedWorlds>()[DEMO_WORLD_ID]
+        .set_block(adjacent, Some(stone))
+        .unwrap();
+    let address = (DEMO_WORLD_ID, center);
+    finish_loading_with(&mut app, |app| {
+        let world = app.world();
+        if let Some(&entity) = world.resource::<ChunkMeshEntities>().get(&address) {
+            let handle = &world.get::<Mesh3d>(entity).unwrap().0;
+            let mesh = world.resource::<Assets<Mesh>>().get(handle).unwrap();
+            let mut triangles = mesh.triangles().unwrap();
+            assert!(!triangles.any(|triangle| triangle.vertices.iter().all(|p| p.x == 0.0)));
+        }
+    });
+    assert!(
+        app.world()
+            .resource::<ChunkMeshEntities>()
+            .contains_key(&address)
+    );
 }
 
 #[test]
