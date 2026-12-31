@@ -108,10 +108,10 @@ impl ChunkLoadQueue {
 
             // В пересечении областей могут оставаться ещё не загруженные колонны.
             self.pending.clear();
-            self.pending.extend(target.columns().filter(|column| {
-                !self.in_flight.contains_key(&(target.world(), *column))
-                    && column.iter().any(|&pos| world.get_chunk(pos).is_none())
-            }));
+            target
+                .missing_columns(world)
+                .filter(|column| !self.in_flight.contains_key(&(target.world(), *column)))
+                .for_each(|column| self.pending.push(column));
         }
         {
             profiling::scope!("sort_columns");

@@ -1,6 +1,6 @@
 use bevy::prelude::Component;
 use std::ops::Range;
-use vs_world::{BlockPos, ChunkPos, WorldId};
+use vs_world::{BlockPos, ChunkPos, VoxelWorld, WorldId, iter_set_bits};
 
 // При высотах 120–136 м верхний блок грунта и первая ячейка воздуха
 // над ним всегда попадают в эти два слоя чанков.
@@ -93,6 +93,28 @@ impl ChunkLoadAnchor {
         let [xs, zs] = self.column_ranges();
         zs.flat_map(move |z| xs.clone().filter_map(move |x| surface_column(x, z)))
     }
+
+    /// Выдаёт колонны, в которых отсутствует хотя бы один слой поверхности.
+    pub(super) fn missing_columns(self, world: &VoxelWorld) -> impl Iterator<Item = ChunkColumn> {
+        const WIDTH: i32 = u64::BITS as i32;
+        let [xs, zs] = self.column_ranges();
+        let first_x = xs.start.div_euclid(WIDTH) * WIDTH;
+        let groups = (first_x..xs.end).step_by(WIDTH as usize);
+
+        zs.flat_map(move |z| groups.clone().filter_map(move |x| surface_column(x, z)))
+            .flat_map(move |[lower, upper]| {
+                let x = lower.x();
+                let loaded = world.loaded_x_mask(lower) & world.loaded_x_mask(upper);
+
+                // В первой и последней группе отсекаем биты за границами якоря.
+                // Каждая группа пересекает область, поэтому оба сдвига меньше 64.
+                let skip_left = (xs.start - x).max(0);
+                let skip_right = (x + WIDTH - xs.end).max(0);
+                let bounds = (u64::MAX << skip_left) & (u64::MAX >> skip_right);
+                iter_set_bits(bounds & !loaded)
+                    .filter_map(move |bit| surface_column(x + i32::from(bit), lower.z()))
+            })
+    }
 }
 
 fn surface_column(x: i32, z: i32) -> Option<ChunkColumn> {
@@ -104,7 +126,7 @@ fn surface_column(x: i32, z: i32) -> Option<ChunkColumn> {
 mod tests {
     use super::ChunkLoadAnchor;
     use bevy::platform::collections::HashSet;
-    use vs_world::{BlockPos, ChunkPos, WorldId};
+    use vs_world::{BlockPos, Chunk, ChunkPos, VoxelWorld, WorldId};
 
     const WORLD: WorldId = WorldId::new(1).unwrap();
 
@@ -132,6 +154,31 @@ mod tests {
                 ChunkPos::new(-4, 8, 2).unwrap()
             ]
         );
+    }
+
+    #[test]
+    fn missing_columns_match_individual_lookups_across_aligned_groups() {
+        let mut world = VoxelWorld::new();
+        // При X = −1 загружен только верхний слой, при X = 0 — только нижний.
+        for x in [-65, -64, -1, 0, 63, 64] {
+            for y in [7, 8] {
+                if (x, y) != (-1, 7) && (x, y) != (0, 8) {
+                    let pos = ChunkPos::new(x, y, -1).unwrap();
+                    assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+                }
+            }
+        }
+
+        let (min, _) = BlockPos::new(i32::MIN, 0, 0).split();
+        let (max, _) = BlockPos::new(i32::MAX, 0, 0).split();
+        for (x, radius) in [(-1, 0), (63, 0), (-1, 65), (min.x(), 2), (max.x(), 2)] {
+            let center = ChunkPos::new(x, 7, -1).unwrap();
+            let area = ChunkLoadAnchor::around(WORLD, center, radius);
+            let expected = area
+                .columns()
+                .filter(|column| column.iter().any(|&pos| world.get_chunk(pos).is_none()));
+            assert!(area.missing_columns(&world).eq(expected), "{area:?}");
+        }
     }
 
     #[test]

@@ -1,4 +1,7 @@
+mod chunk_presence;
+
 use crate::{BlockPos, BlockState, Chunk, ChunkPos};
+use chunk_presence::ChunkPresence;
 use foldhash::HashMap;
 use std::collections::hash_map::Entry;
 use std::num::NonZeroU64;
@@ -74,6 +77,7 @@ impl LoadedChunk {
 #[derive(Default)]
 pub struct VoxelWorld {
     chunks: HashMap<ChunkPos, LoadedChunk>,
+    presence: ChunkPresence,
 }
 
 impl VoxelWorld {
@@ -85,6 +89,20 @@ impl VoxelWorld {
     /// Возвращает ссылку на чанк или `None`, если он не загружен.
     pub fn get_chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         self.chunks.get(&pos).map(|loaded| loaded.chunk.as_ref())
+    }
+
+    /// Возвращает маску загруженных чанков в группе из 64 позиций вдоль X
+    /// с теми же Y и Z, что у `pos`. У загруженного чанка бит равен единице,
+    /// даже если в чанке только воздух. У незагруженного чанка бит равен нулю.
+    ///
+    /// Начало группы `base = pos.x().div_euclid(64) * 64` всегда кратно 64.
+    /// Младший бит соответствует X = `base`, старший — X = `base + 63`.
+    /// Бит самой позиции имеет номер `pos.x().rem_euclid(64)`.
+    ///
+    /// Например, при одинаковых Y и Z запросы для X = 3 и X = 5 возвращают
+    /// одну маску для `0..64`. При X = −1 группа равна `-64..0`, а бит имеет номер 63.
+    pub fn loaded_x_mask(&self, pos: ChunkPos) -> u64 {
+        self.presence.loaded_x_mask(pos)
     }
 
     /// Возвращает текущую версию чанка или `None`, если он не загружен.
@@ -123,6 +141,7 @@ impl VoxelWorld {
                     chunk: Arc::new(chunk),
                     revision: ChunkRevision::next(),
                 });
+                self.presence.insert(pos);
                 Ok(())
             }
             Entry::Occupied(_) => Err(chunk),
@@ -132,7 +151,9 @@ impl VoxelWorld {
     /// Удаляет чанк из мира и возвращает его `Arc` без копирования данных.
     /// Возвращает `None`, если чанк не загружен.
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<Arc<Chunk>> {
-        self.chunks.remove(&pos).map(|loaded| loaded.chunk)
+        let loaded = self.chunks.remove(&pos)?;
+        self.presence.remove(pos);
+        Some(loaded.chunk)
     }
 
     /// Читает ячейку по глобальным координатам в этом мире.
@@ -190,6 +211,28 @@ mod tests {
             BlockState::full(registry.id("vs:stone").unwrap()),
             BlockState::full(registry.id("vs:wood").unwrap()),
         )
+    }
+
+    #[test]
+    fn loaded_x_masks_follow_chunk_membership_across_group_boundaries() {
+        let mut world = VoxelWorld::new();
+        let pos = |x| ChunkPos::new(x, 7, -1).unwrap();
+        for x in [-64, -1, 3, 5, 64] {
+            assert!(world.try_insert_chunk(pos(x), Chunk::new()).is_ok());
+        }
+        assert_eq!(world.loaded_x_mask(pos(-1)), 1 | (1 << 63));
+        assert_eq!(world.loaded_x_mask(pos(3)), (1 << 3) | (1 << 5));
+        assert_eq!(world.loaded_x_mask(pos(63)), world.loaded_x_mask(pos(5)));
+        assert_eq!(world.loaded_x_mask(pos(64)), 1);
+        assert_eq!(world.loaded_x_mask(ChunkPos::new(3, 8, -1).unwrap()), 0);
+        assert_eq!(world.loaded_x_mask(ChunkPos::new(3, 7, 63).unwrap()), 0);
+
+        world.remove_chunk(pos(3)).unwrap();
+        assert!(world.remove_chunk(pos(3)).is_none());
+        assert!(world.try_insert_chunk(pos(5), Chunk::new()).is_err());
+        assert_eq!(world.loaded_x_mask(pos(3)), 1 << 5);
+        assert!(world.try_insert_chunk(pos(3), Chunk::new()).is_ok());
+        assert_eq!(world.loaded_x_mask(pos(5)), (1 << 3) | (1 << 5));
     }
 
     #[test]
