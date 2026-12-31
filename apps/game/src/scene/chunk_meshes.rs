@@ -7,10 +7,14 @@ use bevy::{
         MeshMaterial3d, PopulatedMessageReader, Query, Res, ResMut, Resource, StandardMaterial,
         Transform,
     },
+    tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use std::sync::Arc;
 use vs_world::{CHUNK_EDGE, Chunk, ChunkPos, CubeFace, VoxelWorld, VoxelWorlds, WorldId};
 use vs_world_streaming::{ChunkChanges, LoadedWorlds};
+
+// Одна полная порция загрузчика — девять колонн по два чанка.
+const MAX_IN_FLIGHT: usize = 18;
 
 #[derive(Resource, Deref)]
 struct ChunkMaterials([Handle<StandardMaterial>; 2]);
@@ -35,15 +39,20 @@ pub(super) fn setup_chunk_materials(
     commands.insert_resource(ChunkMaterials(chunk_materials));
 }
 
-/// Ожидающие обновления мешей. Для каждого адреса храним один запрос без снимков чанков.
+/// Для одного адреса допускаем одну запущенную задачу и один запрос на перестройку.
 #[derive(Resource, Default)]
 pub(super) struct ChunkMeshQueue {
     pending: HashSet<(WorldId, ChunkPos)>,
+    in_flight: HashMap<(WorldId, ChunkPos), Task<Option<MeshData>>>,
+    removals: HashSet<(WorldId, ChunkPos)>,
 }
 
 impl ChunkMeshQueue {
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.in_flight.is_empty() && self.removals.is_empty()
+    }
+
     /// Добавляем изменившиеся чанки и загруженных соседей по граням.
-    /// Адреса выгруженных чанков нужны для удаления их мешей.
     fn enqueue_changes(&mut self, changes: &ChunkChanges, worlds: &VoxelWorlds) {
         let groups = [
             (changes.loaded_world, &changes.loaded),
@@ -52,7 +61,15 @@ impl ChunkMeshQueue {
         for (world_id, positions) in groups {
             let world = &worlds[world_id];
             for &pos in positions {
-                self.pending.insert((world_id, pos));
+                // За один кадр чанк могли выгрузить и снова загрузить.
+                let address = (world_id, pos);
+                if world.get_chunk(pos).is_some() {
+                    self.removals.remove(&address);
+                    self.pending.insert(address);
+                } else {
+                    self.pending.remove(&address);
+                    self.removals.insert(address);
+                }
                 for face in CubeFace::ALL {
                     if let Some(neighbor) = pos.neighbor(face)
                         && world.get_chunk(neighbor).is_some()
@@ -64,14 +81,44 @@ impl ChunkMeshQueue {
         }
     }
 
-    /// Извлекает адреса в произвольном порядке. При досрочном завершении
-    /// обхода `extract_if` оставляет неизвлечённые адреса в очереди.
-    fn take_pending(&mut self) -> impl Iterator<Item = (WorldId, ChunkPos)> {
-        self.pending.extract_if(|_| true)
+    fn apply_ready(&mut self, worlds: &VoxelWorlds, writer: &mut ChunkMeshWriter) {
+        self.in_flight.retain(|&address, task| {
+            let Some(data) = check_ready(task) else {
+                return true;
+            };
+            // Новый запрос делает устаревшим и пустой результат, который удалил бы меш.
+            let (world_id, pos) = address;
+            if !self.pending.contains(&address)
+                && worlds
+                    .get(world_id)
+                    .is_some_and(|world| world.get_chunk(pos).is_some())
+            {
+                writer.apply(address, data);
+            }
+            false
+        });
     }
 
-    fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+    /// Повторный запрос остаётся в очереди до получения результата предыдущей задачи.
+    fn next_request(&mut self) -> Option<(WorldId, ChunkPos)> {
+        self.pending
+            .extract_if(|address| !self.in_flight.contains_key(address))
+            .next()
+    }
+
+    fn spawn_pending(&mut self, worlds: &VoxelWorlds) {
+        let pool = AsyncComputeTaskPool::get();
+        while self.in_flight.len() < MAX_IN_FLIGHT {
+            let Some(address) = self.next_request() else {
+                break;
+            };
+            let (world_id, pos) = address;
+            let Some(input) = ChunkMeshInput::from_world(&worlds[world_id], pos) else {
+                continue;
+            };
+            let task = pool.spawn(async move { input.build() });
+            self.in_flight.insert(address, task);
+        }
     }
 }
 
@@ -94,12 +141,13 @@ pub(super) fn process_chunk_meshes(
     worlds: Res<LoadedWorlds>,
     mut writer: ChunkMeshWriter,
 ) {
-    for (world_id, pos) in queue.take_pending() {
-        // Пока запрос ждал, чанк могли выгрузить и загрузить снова.
-        let input = ChunkMeshInput::from_world(&worlds[world_id], pos);
-        let data = input.and_then(ChunkMeshInput::build);
-        writer.apply((world_id, pos), data);
+    // Выгрузка не ждёт свободного места в пуле.
+    for address in queue.removals.drain() {
+        writer.apply(address, None);
     }
+    // До получения результата даже завершённая задача занимает место в лимите.
+    queue.apply_ready(&worlds, &mut writer);
+    queue.spawn_pending(&worlds);
 }
 
 /// Снимки чанка и его соседей сохраняют состояние на момент подготовки меша.
@@ -179,10 +227,12 @@ fn chunk_transform(pos: ChunkPos) -> Transform {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkChanges, ChunkMeshInput, ChunkMeshQueue};
-    use crate::scene::STONE;
-    use bevy::platform::collections::HashSet;
-    use bevy::prelude::Mesh;
+    use super::{ChunkChanges, ChunkMeshEntities, ChunkMeshInput, ChunkMeshQueue, MAX_IN_FLIGHT};
+    use crate::scene::{DEMO_WORLD_ID, STONE, tests::scene_app};
+    use bevy::{
+        app::TaskPoolOptions, platform::collections::HashSet, prelude::Mesh,
+        tasks::AsyncComputeTaskPool,
+    };
     use vs_world::{
         BlockPos, BlockRegistry, BlockState, Chunk, ChunkPos, VoxelWorld, VoxelWorlds, WorldId,
     };
@@ -249,46 +299,91 @@ mod tests {
             loaded_world: moon,
             loaded: vec![right, above],
         };
-        let expected = [
-            (earth, left),
-            (earth, center),
-            (moon, center),
-            (moon, right),
-            (moon, above),
-        ];
         let mut queue = ChunkMeshQueue::default();
+        queue.pending.insert((earth, left));
         queue.enqueue_changes(&changes, &worlds);
         assert_eq!(
-            queue.take_pending().collect::<HashSet<_>>(),
-            expected.into_iter().collect()
+            queue.pending,
+            HashSet::from([
+                (earth, center),
+                (moon, center),
+                (moon, right),
+                (moon, above)
+            ])
         );
+        assert_eq!(queue.removals, HashSet::from([(earth, left)]));
     }
 
     #[test]
-    fn partial_processing_keeps_pending_requests_and_allows_requeueing() {
+    fn uncollected_tasks_reserve_slots_and_defer_repeated_requests() {
+        TaskPoolOptions::default().create_default_pools();
         let id = WorldId::new(1).unwrap();
         let mut worlds = VoxelWorlds::new();
-        assert!(worlds.try_insert(id, VoxelWorld::new()).is_ok());
-        let [a, b, c] = [0, 1, 2].map(|x| ChunkPos::new(x, 0, 0).unwrap());
-        let unload = |unloaded| ChunkChanges {
+        let mut world = VoxelWorld::new();
+        let mut changes = ChunkChanges {
             loaded_world: id,
             loaded: vec![],
             unloaded_world: id,
-            unloaded,
+            unloaded: vec![],
         };
+        for x in 0..=MAX_IN_FLIGHT {
+            let pos = ChunkPos::new(x as i32, 0, 0).unwrap();
+            assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+            changes.loaded.push(pos);
+        }
+        assert!(worlds.try_insert(id, world).is_ok());
 
         let mut queue = ChunkMeshQueue::default();
-        queue.enqueue_changes(&unload(vec![a, b]), &worlds);
-        let (_, processed) = queue.take_pending().next().unwrap();
+        queue.enqueue_changes(&changes, &worlds);
+        queue.spawn_pending(&worlds);
+        assert_eq!(queue.in_flight.len(), MAX_IN_FLIGHT);
+        assert_eq!(queue.pending.len(), 1);
+        let waiting = *queue.pending.iter().next().unwrap();
 
-        // Повторяем только обработанный адрес. Второй должен сохраниться сам.
-        queue.enqueue_changes(&unload(vec![processed, c]), &worlds);
-        queue.enqueue_changes(&unload(vec![c]), &worlds);
-        let pending: Vec<_> = queue.take_pending().collect();
-        assert_eq!(pending.len(), 3);
-        for pos in [a, b, c] {
-            assert!(pending.contains(&(id, pos)));
+        // До приёма результатов можно извлечь только адрес без запущенной задачи.
+        queue.enqueue_changes(&changes, &worlds);
+        assert_eq!(queue.next_request(), Some(waiting));
+        assert_eq!(queue.next_request(), None);
+        assert_eq!(queue.pending.len(), MAX_IN_FLIGHT);
+    }
+
+    #[test]
+    fn unloading_despawns_the_mesh_even_when_all_slots_are_busy() {
+        let mut app = scene_app();
+        app.update();
+        let world = app.world_mut();
+        let pos = ChunkPos::new(0, 0, 0).unwrap();
+        let address = (DEMO_WORLD_ID, pos);
+        let entity = world.spawn_empty().id();
+        world
+            .resource_mut::<ChunkMeshEntities>()
+            .insert(address, entity);
+
+        // Занимаем все места, включая задачу выгружаемого чанка, без блокировки потоков.
+        let pool = AsyncComputeTaskPool::get();
+        let mut queue = world.resource_mut::<ChunkMeshQueue>();
+        for x in 0..MAX_IN_FLIGHT {
+            let pos = ChunkPos::new(x as i32, 0, 0).unwrap();
+            queue
+                .in_flight
+                .insert((DEMO_WORLD_ID, pos), pool.spawn(std::future::pending()));
         }
-        assert!(queue.is_empty());
+        world
+            .write_message(ChunkChanges {
+                loaded_world: DEMO_WORLD_ID,
+                loaded: vec![],
+                unloaded_world: DEMO_WORLD_ID,
+                unloaded: vec![pos],
+            })
+            .unwrap();
+        app.update();
+
+        let world = app.world();
+        assert!(world.get_entity(entity).is_err());
+        assert!(!world.resource::<ChunkMeshEntities>().contains_key(&address));
+        assert_eq!(
+            world.resource::<ChunkMeshQueue>().in_flight.len(),
+            MAX_IN_FLIGHT
+        );
     }
 }
