@@ -1,4 +1,4 @@
-use crate::load_anchor::{ChunkColumn, ChunkLoadAnchor};
+use crate::load_anchor::{ChunkColumn, ChunkLoadAnchor, X_MASK_WIDTH};
 use bevy::{
     platform::collections::HashMap,
     prelude::{Message, Resource},
@@ -106,11 +106,21 @@ impl ChunkLoadQueue {
         {
             profiling::scope!("collect_columns");
 
+            // До приёма результата задача занимает всю колонну, даже если нужен один слой.
+            let group_key = |id, pos: ChunkPos| (id, pos.x().div_euclid(X_MASK_WIDTH), pos.z());
+            let mut requested = HashMap::with_capacity(self.in_flight.len());
+            for &(id, [lower, _]) in self.in_flight.keys() {
+                let bit = 1_u64 << lower.x().rem_euclid(X_MASK_WIDTH);
+                *requested.entry(group_key(id, lower)).or_default() |= bit;
+            }
+
             // В пересечении областей могут оставаться ещё не загруженные колонны.
             self.pending.clear();
             target
-                .missing_columns(world)
-                .filter(|column| !self.in_flight.contains_key(&(target.world(), *column)))
+                .missing_columns(world, |pos| {
+                    let key = group_key(target.world(), pos);
+                    requested.get(&key).copied().unwrap_or(0)
+                })
                 .for_each(|column| self.pending.push(column));
         }
         {
@@ -259,35 +269,47 @@ mod tests {
         TaskPoolOptions::default().create_default_pools();
         let center = ChunkPos::new(0, 0, 0).unwrap();
         let start = ChunkLoadAnchor::around(WORLD, center, 2);
-        let world = VoxelWorld::new();
+        let mut world = VoxelWorld::new();
+        // В X = −1 нужен только верхний слой, в X = 2 оба слоя уже есть.
+        for (x, y) in [(-1, 7), (2, 7), (2, 8)] {
+            let pos = ChunkPos::new(x, y, 0).unwrap();
+            assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+        }
         let mut queue = ChunkLoadQueue::new(generator());
         queue.rebuild(start, &world);
         queue.spawn_pending(WORLD, &world);
         assert_eq!(queue.in_flight.len(), MAX_IN_FLIGHT);
-        let mut retained: HashSet<_> = queue.in_flight.keys().map(|&(_, column)| column).collect();
-        assert!(retained.iter().any(|[pos, _]| pos.x() == 0 && pos.z() == 0));
+        let mut retained: HashSet<_> = queue.in_flight.keys().copied().collect();
 
-        // До опроса задач сдвигаем область с X = −2..=2 на X = 0..=4.
-        let shifted = start.with_center(ChunkPos::new(2, 0, 0).unwrap());
-        queue.rebuild(shifted, &world);
-        retained.retain(|[lower, _]| lower.x() >= 0);
-        assert_eq!(queue.in_flight.len(), retained.len());
-        assert_eq!(
-            queue.pending.len(),
-            shifted.columns().count() - retained.len()
-        );
-        for column in shifted.columns() {
+        // До опроса результатов отменяем задачи при Z < 0, затем возвращаем их
+        // в очередь. В расширенной области одинаковые номера битов есть в разных группах X.
+        let shifted = start.with_center(ChunkPos::new(0, 0, 2).unwrap());
+        let expanded = ChunkLoadAnchor::around(WORLD, center, 64);
+        retained.retain(|(_, [lower, _])| lower.z() >= 0);
+        for target in [shifted, expanded] {
+            queue.rebuild(target, &world);
             assert_eq!(
-                queue.in_flight.contains_key(&(WORLD, column)),
-                retained.contains(&column)
+                queue.in_flight.keys().copied().collect::<HashSet<_>>(),
+                retained
             );
-            assert_eq!(queue.pending.contains(&column), !retained.contains(&column));
+
+            let mut expected: Vec<_> = target
+                .columns()
+                .filter(|column| !retained.contains(&(WORLD, *column)))
+                .filter(|column| column.iter().any(|&pos| world.get_chunk(pos).is_none()))
+                .collect();
+            expected
+                .sort_unstable_by_key(|&[pos, _]| (target.distance_squared(pos), pos.z(), pos.x()));
+            assert!(
+                queue.pending.iter().rev().copied().eq(expected),
+                "{target:?}"
+            );
         }
         queue.spawn_pending(WORLD, &world);
         assert_eq!(queue.in_flight.len(), MAX_IN_FLIGHT);
 
         let other = ChunkLoadAnchor::around(WorldId::new(2).unwrap(), center, 2);
-        queue.rebuild(other, &world);
+        queue.rebuild(other, &VoxelWorld::new());
         assert!(queue.in_flight.is_empty());
         assert_eq!(queue.pending.len(), other.columns().count());
     }

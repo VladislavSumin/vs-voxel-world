@@ -6,6 +6,9 @@ use vs_world::{BlockPos, ChunkPos, VoxelWorld, WorldId, iter_set_bits};
 // над ним всегда попадают в эти два слоя чанков.
 const SURFACE_LAYERS: [i32; 2] = [7, 8];
 
+/// Число колонн в одной маске загруженных чанков или запущенных задач.
+pub(super) const X_MASK_WIDTH: i32 = u64::BITS as i32;
+
 /// Позиции чанков поверхности одной колонны снизу вверх.
 pub(super) type ChunkColumn = [ChunkPos; 2];
 
@@ -94,12 +97,17 @@ impl ChunkLoadAnchor {
         zs.flat_map(move |z| xs.clone().filter_map(move |x| surface_column(x, z)))
     }
 
-    /// Выдаёт колонны, в которых отсутствует хотя бы один слой поверхности.
-    pub(super) fn missing_columns(self, world: &VoxelWorld) -> impl Iterator<Item = ChunkColumn> {
-        const WIDTH: i32 = u64::BITS as i32;
+    /// Выдаёт ещё не запрошенные колонны, в которых отсутствует хотя бы один слой.
+    /// `requested_x_mask` получает нижний чанк в начале группы и возвращает маску
+    /// запущенных задач с тем же выравниванием, что у [`VoxelWorld::loaded_x_mask`].
+    pub(super) fn missing_columns(
+        self,
+        world: &VoxelWorld,
+        requested_x_mask: impl Fn(ChunkPos) -> u64,
+    ) -> impl Iterator<Item = ChunkColumn> {
         let [xs, zs] = self.column_ranges();
-        let first_x = xs.start.div_euclid(WIDTH) * WIDTH;
-        let groups = (first_x..xs.end).step_by(WIDTH as usize);
+        let first_x = xs.start.div_euclid(X_MASK_WIDTH) * X_MASK_WIDTH;
+        let groups = (first_x..xs.end).step_by(X_MASK_WIDTH as usize);
 
         zs.flat_map(move |z| groups.clone().filter_map(move |x| surface_column(x, z)))
             .flat_map(move |[lower, upper]| {
@@ -109,9 +117,13 @@ impl ChunkLoadAnchor {
                 // В первой и последней группе отсекаем биты за границами якоря.
                 // Каждая группа пересекает область, поэтому оба сдвига меньше 64.
                 let skip_left = (xs.start - x).max(0);
-                let skip_right = (x + WIDTH - xs.end).max(0);
+                let skip_right = (x + X_MASK_WIDTH - xs.end).max(0);
                 let bounds = (u64::MAX << skip_left) & (u64::MAX >> skip_right);
-                iter_set_bits(bounds & !loaded)
+                let mut missing = bounds & !loaded;
+                if missing != 0 {
+                    missing &= !requested_x_mask(lower);
+                }
+                iter_set_bits(missing)
                     .filter_map(move |bit| surface_column(x + i32::from(bit), lower.z()))
             })
     }
@@ -177,7 +189,7 @@ mod tests {
             let expected = area
                 .columns()
                 .filter(|column| column.iter().any(|&pos| world.get_chunk(pos).is_none()));
-            assert!(area.missing_columns(&world).eq(expected), "{area:?}");
+            assert!(area.missing_columns(&world, |_| 0).eq(expected), "{area:?}");
         }
     }
 
