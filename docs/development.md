@@ -40,7 +40,7 @@
 
 ### Зависимости и правила проверки кода
 
-Для Bevy в Workspace отключены возможности по умолчанию. В обычной сборке `vs-world-streaming` включает только `std` и `multi_threaded`. Этого достаточно для [`ChunkStreamingPlugin`](streaming.md#плагин-bevy) и фоновой генерации.
+Для Bevy в Workspace отключены возможности по умолчанию. В `vs-world-streaming` включены только `std` и `multi_threaded`. Этого достаточно для [`ChunkStreamingPlugin`](streaming.md#плагин-bevy) и фоновой генерации.
 
 Клиент дополнительно включает `bevy_winit` и поддержку окон X11 и Wayland на Linux. За камеры и базовый рендеринг отвечает `bevy_core_pipeline`, за трёхмерные меши и стандартные материалы — `bevy_pbr`. Панель использует `bevy_ui_render` и `default_font`. Состав `DefaultPlugins` зависит от выбранных возможностей.
 
@@ -63,9 +63,13 @@
 
 ## Профилирование CPU
 
-Флаг `profile-cpu` у [клиента](../apps/game/Cargo.toml) включает [`bevy/trace_chrome`](https://github.com/bevyengine/bevy/blob/v0.20.1/docs/profiling.md#chrome-tracing-format) и передаётся [загрузчику](../crates/world-streaming/Cargo.toml). Bevy отмечает выполнение расписаний и систем. Внутри них и в фоновых задачах мы размечаем отдельные операции через `bevy::log::info_span!`. Без `profile-cpu` компилятор исключает эту разметку из сборки.
+Флаг `profile-cpu` задан только у [клиента](../apps/game/Cargo.toml). Он включает [`bevy/trace_chrome`](https://github.com/bevyengine/bevy/blob/v0.20.1/docs/profiling.md#chrome-tracing-format) и `profiling/profile-with-tracing`. Bevy отмечает выполнение расписаний и систем. За запись в формате Chrome Trace JSON отвечает `LogPlugin` из `DefaultPlugins` клиента.
 
-Загрузчику для разметки достаточно включить `bevy/bevy_log`. Он по-прежнему собирается без окна и рендерера. За запись в формате Chrome Trace JSON отвечает `LogPlugin` из `DefaultPlugins` клиента.
+Cargo объединяет возможности общей зависимости `profiling` при сборке игры. Поэтому флаг клиента активирует метки и в [загрузчике](../crates/world-streaming/Cargo.toml). Для разметки нового библиотечного крейта достаточно добавить `profiling.workspace = true` в его зависимости.
+
+Внутри систем и фоновых задач используем [`profiling::scope!`](https://docs.rs/profiling/latest/profiling/macro.scope.html). Например, `profiling::scope!("sort_columns");` открывает интервал до выхода из текущего блока Rust. Для последовательных операций, таких как сбор и сортировка колонн, ставим каждую метку в отдельный блок вместе с измеряемым кодом. В фоновых задачах размечаем синхронные вычисления на рабочем потоке, чтобы интервал не пересекал `.await`.
+
+В обычной сборке `profiling::scope!` раскрывается в пустой код. С включённым `profile-with-tracing` макрос создаёт интервал `tracing` уровня `info`. Команда `cargo test -p vs-world-streaming --features profiling/profile-with-tracing --locked` проверяет загрузчик с активной разметкой без клиента и записи файла.
 
 [Переход на бинарный формат Perfetto](cpu-traces.md) отложен. Для разбора кадра важно видеть имена систем прямо на временной шкале. В проверенных бинарных адаптерах имя системы доступно только в аргументах интервала.
 

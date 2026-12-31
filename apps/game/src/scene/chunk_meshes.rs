@@ -84,8 +84,7 @@ impl ChunkMeshQueue {
     }
 
     fn apply_ready(&mut self, worlds: &VoxelWorlds, writer: &mut ChunkMeshWriter) {
-        #[cfg(feature = "profile-cpu")]
-        let _span = bevy::log::info_span!("apply_ready_meshes").entered();
+        profiling::scope!("apply_ready_meshes");
 
         self.in_flight.retain(|&address, mesh_task| {
             let Some(data) = check_ready(&mut mesh_task.task) else {
@@ -104,8 +103,7 @@ impl ChunkMeshQueue {
             };
             // Проверяем даже пустой результат, иначе устаревшая задача удалит видимый меш.
             if current == mesh_task.revisions {
-                #[cfg(feature = "profile-cpu")]
-                let _span = bevy::log::info_span!("apply_mesh").entered();
+                profiling::scope!("apply_mesh");
 
                 writer.apply(address, data);
             } else {
@@ -123,8 +121,7 @@ impl ChunkMeshQueue {
     }
 
     fn spawn_pending(&mut self, worlds: &VoxelWorlds) {
-        #[cfg(feature = "profile-cpu")]
-        let _span = bevy::log::info_span!("spawn_mesh_tasks").entered();
+        profiling::scope!("spawn_mesh_tasks");
 
         let pool = AsyncComputeTaskPool::get();
         while self.in_flight.len() < MAX_IN_FLIGHT {
@@ -146,8 +143,7 @@ pub(super) fn enqueue_chunk_meshes(
     worlds: Res<LoadedWorlds>,
     mut queue: ResMut<ChunkMeshQueue>,
 ) {
-    #[cfg(feature = "profile-cpu")]
-    let _span = bevy::log::info_span!("enqueue_mesh_requests").entered();
+    profiling::scope!("enqueue_mesh_requests");
 
     for change in changes.read() {
         queue.enqueue_changes(change, &worlds);
@@ -164,8 +160,7 @@ pub(super) fn process_chunk_meshes(
     mut writer: ChunkMeshWriter,
 ) {
     {
-        #[cfg(feature = "profile-cpu")]
-        let _span = bevy::log::info_span!("remove_unloaded_meshes").entered();
+        profiling::scope!("remove_unloaded_meshes");
 
         // Выгрузка не ждёт свободного места в пуле.
         for address in queue.removals.drain() {
@@ -223,8 +218,7 @@ impl ChunkMeshInput {
     }
 
     fn build(self) -> Option<MeshData> {
-        #[cfg(feature = "profile-cpu")]
-        let _span = bevy::log::info_span!("build_chunk_mesh").entered();
+        profiling::scope!("build_chunk_mesh");
 
         meshing::opaque_chunk(&self.chunk, &self.neighbors)
     }

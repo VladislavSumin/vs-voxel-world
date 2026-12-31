@@ -3,11 +3,9 @@ name = "vs-world-streaming"
 version.workspace = true
 edition.workspace = true
 
-[features]
-profile-cpu = ["bevy/bevy_log"]
-
 [dependencies]
 bevy = { workspace = true, features = ["std", "multi_threaded"] }
+profiling.workspace = true
 vs-world.workspace = true
 vs-worldgen.workspace = true
 

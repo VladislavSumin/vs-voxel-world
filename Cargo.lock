@@ -4630,6 +4630,7 @@ name = "vs-voxel-world"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "profiling",
  "vs-world",
  "vs-world-streaming",
  "vs-worldgen",
@@ -4648,6 +4649,7 @@ name = "vs-world-streaming"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "profiling",
  "vs-world",
  "vs-worldgen",
 ]
