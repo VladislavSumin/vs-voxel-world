@@ -15,5 +15,5 @@ pub use chunk::{BlockNeighbor, CHUNK_EDGE, Chunk, LocalBlockPos};
 pub use face::CubeFace;
 pub use position::{BlockPos, ChunkPos};
 pub use voxel::{LocalVoxelPos, VOXELS_PER_AXIS, VoxelMask};
-pub use world::{ChunkNotLoaded, VoxelWorld};
+pub use world::{ChunkNotLoaded, ChunkRevision, VoxelWorld};
 pub use worlds::{VoxelWorlds, WorldId};

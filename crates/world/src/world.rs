@@ -1,7 +1,9 @@
 use crate::{BlockPos, BlockState, Chunk, ChunkPos};
 use foldhash::HashMap;
 use std::collections::hash_map::Entry;
+use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 /// Содержимое ячейки недоступно, поскольку её чанк не загружен.
@@ -10,6 +12,40 @@ use thiserror::Error;
 pub struct ChunkNotLoaded {
     /// Координаты отсутствующего чанка в выбранном мире.
     pub pos: ChunkPos,
+}
+
+/// Версия загруженного чанка, уникальная среди всех миров в пределах процесса.
+///
+/// Версии можно сравнивать на равенство. Даже при повторной загрузке тех же
+/// данных [мир](VoxelWorld) выдаёт новую версию. В сохранения она не входит.
+/// `ChunkRevision` и `Option<ChunkRevision>` занимают по 8 байт.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChunkRevision(NonZeroU64);
+
+impl ChunkRevision {
+    fn next() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+
+        // Relaxed достаточно для уникальности номера. Доступ к данным защищает заимствование мира.
+        let previous = LAST
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .expect("Chunk revision counter exhausted");
+        // try_update возвращает прежнее значение, а checked_add уже исключил переполнение.
+        Self(NonZeroU64::new(previous + 1).unwrap())
+    }
+}
+
+struct LoadedChunk {
+    chunk: Arc<Chunk>,
+    revision: ChunkRevision,
+}
+
+impl LoadedChunk {
+    fn edit(&mut self) -> &mut Chunk {
+        self.revision = ChunkRevision::next();
+        Arc::make_mut(&mut self.chunk)
+    }
 }
 
 /// Загруженные чанки одного игрового мира.
@@ -38,7 +74,7 @@ pub struct ChunkNotLoaded {
 /// ```
 #[derive(Default)]
 pub struct VoxelWorld {
-    chunks: HashMap<ChunkPos, Arc<Chunk>>,
+    chunks: HashMap<ChunkPos, LoadedChunk>,
 }
 
 impl VoxelWorld {
@@ -49,7 +85,12 @@ impl VoxelWorld {
 
     /// Возвращает ссылку на чанк или `None`, если он не загружен.
     pub fn get_chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
-        self.chunks.get(&pos).map(Arc::as_ref)
+        self.chunks.get(&pos).map(|loaded| loaded.chunk.as_ref())
+    }
+
+    /// Возвращает текущую версию чанка или `None`, если он не загружен.
+    pub fn chunk_revision(&self, pos: ChunkPos) -> Option<ChunkRevision> {
+        self.chunks.get(&pos).map(|loaded| loaded.revision)
     }
 
     /// Возвращает снимок чанка без копирования его содержимого или `None`, если чанк не загружен.
@@ -57,25 +98,32 @@ impl VoxelWorld {
     /// Снимок сохраняет данные на момент вызова даже после правок и выгрузки чанка.
     /// Для чтения в пределах заимствования мира достаточно [`get_chunk`](Self::get_chunk).
     pub fn snapshot_chunk(&self, pos: ChunkPos) -> Option<Arc<Chunk>> {
-        self.chunks.get(&pos).cloned()
+        self.chunks
+            .get(&pos)
+            .map(|loaded| Arc::clone(&loaded.chunk))
     }
 
     /// Возвращает изменяемую ссылку на чанк. Отсутствующий чанк не создаётся.
     ///
-    /// Если текущие данные удерживает [снимок](Self::snapshot_chunk), мир копирует
-    /// чанк уже при выдаче ссылки, даже если вызывающий код ничего не запишет.
+    /// Мир выдаёт новую [версию](Self::chunk_revision) при каждом получении ссылки,
+    /// даже если вызывающий код ничего не запишет. Все правки через эту ссылку
+    /// разделяют одну версию. Если данные удерживает [снимок](Self::snapshot_chunk),
+    /// мир копирует чанк при выдаче ссылки.
     pub fn get_chunk_mut(&mut self, pos: ChunkPos) -> Option<&mut Chunk> {
-        self.chunks.get_mut(&pos).map(Arc::make_mut)
+        self.chunks.get_mut(&pos).map(LoadedChunk::edit)
     }
 
-    /// Добавляет чанк, если его координаты свободны.
+    /// Добавляет чанк с новой [версией](Self::chunk_revision), если его координаты свободны.
     ///
     /// Если чанк уже загружен, оставляет его без изменений и возвращает
     /// переданный чанк в `Err`.
     pub fn try_insert_chunk(&mut self, pos: ChunkPos, chunk: Chunk) -> Result<(), Chunk> {
         match self.chunks.entry(pos) {
             Entry::Vacant(entry) => {
-                entry.insert(Arc::new(chunk));
+                entry.insert(LoadedChunk {
+                    chunk: Arc::new(chunk),
+                    revision: ChunkRevision::next(),
+                });
                 Ok(())
             }
             Entry::Occupied(_) => Err(chunk),
@@ -85,7 +133,7 @@ impl VoxelWorld {
     /// Удаляет чанк из мира и возвращает его `Arc` без копирования данных.
     /// Возвращает `None`, если чанк не загружен.
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<Arc<Chunk>> {
-        self.chunks.remove(&pos)
+        self.chunks.remove(&pos).map(|loaded| loaded.chunk)
     }
 
     /// Читает ячейку по глобальным координатам в этом мире.
@@ -101,7 +149,8 @@ impl VoxelWorld {
     }
 
     /// Заменяет содержимое ячейки по глобальным координатам в этом мире.
-    /// Значение `None` очищает ячейку.
+    /// Значение `None` очищает ячейку. Повторная запись того же состояния
+    /// сохраняет [версию](Self::chunk_revision) чанка и не копирует его данные.
     ///
     /// Если чанк не загружен, возвращает [`ChunkNotLoaded`] даже при очистке
     /// ячейки. Отсутствующий чанк не создаётся.
@@ -111,10 +160,13 @@ impl VoxelWorld {
         block: Option<BlockState>,
     ) -> Result<(), ChunkNotLoaded> {
         let (chunk_pos, local) = pos.split();
-        let chunk = self
-            .get_chunk_mut(chunk_pos)
+        let loaded = self
+            .chunks
+            .get_mut(&chunk_pos)
             .ok_or(ChunkNotLoaded { pos: chunk_pos })?;
-        chunk.set(local, block);
+        if loaded.chunk.get(local) != block {
+            loaded.edit().set(local, block);
+        }
         Ok(())
     }
 }
@@ -126,6 +178,7 @@ mod tests {
         BlockPos, BlockRegistry, BlockState, BlockType, Chunk, ChunkPos, LocalBlockPos,
         LocalVoxelPos, VoxelMask,
     };
+    use foldhash::HashSet;
     use std::sync::Arc;
 
     fn blocks() -> (BlockState, BlockState) {
@@ -138,6 +191,29 @@ mod tests {
             BlockState::full(registry.id("vs:stone").unwrap()),
             BlockState::full(registry.id("vs:wood").unwrap()),
         )
+    }
+
+    #[test]
+    fn identical_edits_get_unique_revisions_across_worlds_and_reloads() {
+        let (stone, wood) = blocks();
+        let block = BlockPos::new(0, 128, 0);
+        let (pos, _) = block.split();
+        let mut revisions = HashSet::default();
+        let mut load_and_edit = |world: &mut VoxelWorld| {
+            assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
+            assert!(revisions.insert(world.chunk_revision(pos).unwrap()));
+            for state in [Some(stone), Some(wood), None] {
+                world.set_block(block, state).unwrap();
+                assert!(revisions.insert(world.chunk_revision(pos).unwrap()));
+            }
+        };
+
+        let mut world = VoxelWorld::new();
+        load_and_edit(&mut world);
+        load_and_edit(&mut VoxelWorld::new());
+        world.remove_chunk(pos).unwrap();
+        assert_eq!(world.chunk_revision(pos), None);
+        load_and_edit(&mut world);
     }
 
     #[test]
@@ -155,17 +231,23 @@ mod tests {
         assert!(world.try_insert_chunk(upper, Chunk::new()).is_ok());
         assert_eq!(world.get_chunk(upper).unwrap().get(cell), None);
 
+        let lower_revision = world.chunk_revision(lower).unwrap();
+        let upper_revision = world.chunk_revision(upper).unwrap();
+        // Уже выдача изменяемой ссылки меняет версию, даже без записи.
+        assert!(world.get_chunk_mut(upper).is_some());
+        assert_ne!(world.chunk_revision(upper).unwrap(), upper_revision);
         world.get_chunk_mut(upper).unwrap().set(cell, Some(wood));
         let removed = world.remove_chunk(upper).unwrap();
         assert_eq!(removed.get(cell), Some(wood));
         assert!(world.get_chunk(upper).is_none());
         assert!(world.remove_chunk(upper).is_none());
         assert_eq!(world.get_chunk(lower).unwrap().get(cell), Some(stone));
+        assert_eq!(world.chunk_revision(lower), Some(lower_revision));
     }
 
     #[test]
     fn snapshots_share_chunk_data_and_survive_edits_and_reloads() {
-        let (stone, wood) = blocks();
+        let (stone, _) = blocks();
         let mut mask = VoxelMask::EMPTY;
         mask.set_filled(LocalVoxelPos::new(1, 2, 3).unwrap(), true);
         let partial = BlockState::new(stone.block_type(), mask).unwrap();
@@ -176,9 +258,15 @@ mod tests {
         chunk.set(local, Some(partial));
         assert!(world.try_insert_chunk(pos, chunk).is_ok());
 
+        let revision = world.chunk_revision(pos).unwrap();
         let before = world.snapshot_chunk(pos).unwrap();
+        world.set_block(block, Some(partial)).unwrap();
+        assert_eq!(world.chunk_revision(pos), Some(revision));
         assert!(std::ptr::eq(before.as_ref(), world.get_chunk(pos).unwrap()));
-        world.set_block(block, Some(wood)).unwrap();
+
+        // Меняется только маска заполненности, тип блока остаётся прежним.
+        world.set_block(block, Some(stone)).unwrap();
+        assert_ne!(world.chunk_revision(pos).unwrap(), revision);
         let after = world.snapshot_chunk(pos).unwrap();
 
         let removed = world.remove_chunk(pos).unwrap();
@@ -187,7 +275,7 @@ mod tests {
         assert!(world.try_insert_chunk(pos, Chunk::new()).is_ok());
         assert_eq!(world.get_block(block), Ok(None));
         assert_eq!(before.get(local), Some(partial));
-        assert_eq!(after.get(local), Some(wood));
+        assert_eq!(after.get(local), Some(stone));
     }
 
     #[test]
@@ -199,12 +287,14 @@ mod tests {
         let mut loaded = Chunk::new();
         loaded.set(cell, Some(stone));
         assert!(world.try_insert_chunk(pos, loaded).is_ok());
+        let revision = world.chunk_revision(pos).unwrap();
 
         let mut incoming = Chunk::new();
         incoming.set(cell, Some(wood));
         let rejected = world.try_insert_chunk(pos, incoming).unwrap_err();
         assert_eq!(rejected.get(cell), Some(wood));
         assert_eq!(world.get_chunk(pos).unwrap().get(cell), Some(stone));
+        assert_eq!(world.chunk_revision(pos), Some(revision));
     }
 
     #[test]
