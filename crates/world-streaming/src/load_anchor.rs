@@ -44,16 +44,19 @@ impl ChunkLoadAnchor {
         self.columns().flatten()
     }
 
-    pub(super) fn world(self) -> WorldId {
+    /// Мир, в котором задана область загрузки.
+    pub fn world(self) -> WorldId {
         self.world
     }
 
-    pub(super) fn center_x(self) -> i32 {
-        self.center_x
+    /// Координаты центральной колонны в чанках в порядке `[X, Z]`.
+    pub fn center_xz(self) -> [i32; 2] {
+        [self.center_x, self.center_z]
     }
 
-    /// Квадрат расстояния от центра до колонны в плоскости XZ.
-    pub(super) fn distance_squared(self, x: i32, z: i32) -> u64 {
+    /// Квадрат расстояния в чанках от центра до колонны в плоскости XZ.
+    /// Радиус загрузки не ограничивает выбор колонны.
+    pub fn distance_squared(self, x: i32, z: i32) -> u64 {
         let dx = u64::from(self.center_x.abs_diff(x));
         let dz = u64::from(self.center_z.abs_diff(z));
         dx * dx + dz * dz

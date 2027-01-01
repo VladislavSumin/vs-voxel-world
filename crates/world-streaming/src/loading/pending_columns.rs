@@ -86,7 +86,7 @@ fn row_candidate(
     z: i32,
     previous_x: Option<i32>,
 ) -> Option<RowCandidate> {
-    let center = target.center_x();
+    let [center, _] = target.center_xz();
     let [xs, _] = target.column_ranges();
     // Слева ищем до left_end (исключая), справа от right_start (включая).
     // После смещения −3 ещё доступно +3, после +3 обе стороны начинаются с расстояния 4.
