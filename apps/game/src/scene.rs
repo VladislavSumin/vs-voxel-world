@@ -20,7 +20,7 @@ use vs_worldgen::{HeightField, TerrainGenerator};
 const STONE: BlockType = BlockType { key: "vs:stone" };
 const DEMO_WORLD_ID: WorldId = WorldId::new(1).expect("Invalid demo world ID");
 const DEMO_HEIGHT_FIELD: HeightField = HeightField { seed: 42 };
-const LOAD_RADIUS: u16 = 256;
+const LOAD_RADIUS: u16 = 6;
 
 pub(super) struct VoxelScenePlugin;
 
